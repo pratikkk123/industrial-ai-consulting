@@ -50,7 +50,7 @@ def health() -> dict[str, str]:
 def clean(value: str | None) -> str | None:
     if not value:
         return None
-    value = re.sub(r"\\s+", " ", value).strip(" \\t\\r\\n:;-")
+    value = re.sub(r"\s+", " ", value).strip(" \t\r\n:;-")
     return value or None
 
 
@@ -75,29 +75,29 @@ def money_value(value: str | None) -> str | None:
 def extract_fields(text: str) -> dict[str, Any]:
     return {
         "supplier_name": first_match(text, [
-            r"(?:supplier|vendor|seller|from)\\s*[:\\-]\\s*([^\\n]+)",
-            r"^\\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\\.? Ltd\\.?|Private Limited|Limited|LLP))\\s*$",
+            r"(?:supplier|vendor|seller|from)\s*[:\-]\s*([^\n]+)",
+            r"^\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\.? Ltd\.?|Private Limited|Limited|LLP))\s*$",
         ]),
-        "supplier_gstin": first_match(text, [r"GSTIN\\s*[:\\-]?\\s*([0-9A-Z]{15})"]),
+        "supplier_gstin": first_match(text, [r"GSTIN\s*[:\-]?\s*([0-9A-Z]{15})"]),
         "invoice_number": first_match(text, [
-            r"(?:invoice\\s*(?:no\\.?|number|#)|bill\\s*(?:no\\.?|number))\\s*[:\\-]?\\s*([A-Z0-9\\-/]+)"
+            r"(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number))\s*[:\-]?\s*([A-Z0-9\-/]+)"
         ]),
         "invoice_date": first_match(text, [
-            r"(?:invoice\\s*date|date)\\s*[:\\-]?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s+[A-Za-z]{3,9}\\s+\\d{4})"
+            r"(?:invoice\s*date|date)\s*[:\-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})"
         ]),
         "po_number": first_match(text, [
-            r"(?:PO\\s*(?:no\\.?|number|#)|purchase\\s*order\\s*(?:no\\.?|number|#))\\s*[:\\-]?\\s*([A-Z0-9\\-/]+)"
+            r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:\-]?\s*([A-Z0-9\-/]+)"
         ]),
         "subtotal": money_value(first_match(text, [
-            r"(?:sub\\s*total|subtotal|taxable\\s*value)\\s*[:\\-]?\\s*(?:INR\\s*)?[₹]?\\s*([\\d,]+\\.\\d{2}|[\\d,]+)"
+            r"(?:sub\s*total|subtotal|taxable\s*value)\s*[:\-]?\s*(?:INR\s*)?[₹]?\s*([\d,]+\.\d{2}|[\d,]+)"
         ])),
         "tax_amount": money_value(first_match(text, [
-            r"(?:GST|IGST|CGST\\s*\\+\\s*SGST|tax\\s*amount|total\\s*tax)\\s*(?:\\([^)]*\\))?\\s*[:\\-]?\\s*(?:INR\\s*)?[₹]?\\s*([\\d,]+\\.\\d{2}|[\\d,]+)"
+            r"(?:GST|IGST|CGST\s*\+\s*SGST|tax\s*amount|total\s*tax)\s*(?:\([^)]*\))?\s*[:\-]?\s*(?:INR\s*)?[₹]?\s*([\d,]+\.\d{2}|[\d,]+)"
         ])),
         "total_amount": money_value(first_match(text, [
-            r"(?:grand\\s*total|invoice\\s*total|total\\s*amount|amount\\s*due|net\\s*payable|total)\\s*[:\\-]?\\s*(?:INR\\s*)?[₹]?\\s*([\\d,]+\\.\\d{2}|[\\d,]+)"
+            r"(?:grand\s*total|invoice\s*total|total\s*amount|amount\s*due|net\s*payable|total)\s*[:\-]?\s*(?:INR\s*)?[₹]?\s*([\d,]+\.\d{2}|[\d,]+)"
         ])),
-        "currency": "INR" if ("₹" in text or re.search(r"\\bINR\\b", text, re.I)) else None,
+        "currency": "INR" if ("₹" in text or re.search(r"\bINR\b", text, re.I)) else None,
     }
 
 
@@ -142,7 +142,7 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
                     ) from exc
             page_texts.append(page_text)
         document.close()
-        return "\\n".join(page_texts).strip(), bool(ocr_pages), ocr_pages
+        return "\n".join(page_texts).strip(), bool(ocr_pages), ocr_pages
     except HTTPException:
         raise
     except Exception as exc:
