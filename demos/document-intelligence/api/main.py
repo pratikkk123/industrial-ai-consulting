@@ -253,6 +253,42 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
         raise HTTPException(status_code=422, detail=f"Unable to read this PDF: {exc}") from exc
 
 
+def extract_document_content(content: bytes, extracted_text: str) -> dict[str, Any]:
+    """Preserve document-specific lines, labelled values and detectable PDF tables."""
+    pages: list[dict[str, Any]] = []
+    key_values: list[dict[str, str]] = []
+    tables: list[dict[str, Any]] = []
+    document = fitz.open(stream=content, filetype="pdf")
+    try:
+        for page_number, page in enumerate(document, start=1):
+            page_text = page.get_text("text").strip()
+            if len(page_text) < 20:
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(OCR_DPI_SCALE, OCR_DPI_SCALE), alpha=False)
+                image = Image.open(BytesIO(pixmap.tobytes("png")))
+                try:
+                    page_text = pytesseract.image_to_string(image, lang="eng", config="--psm 6", timeout=20).strip()
+                except RuntimeError as exc:
+                    raise HTTPException(status_code=422, detail=f"OCR timed out on page {page_number}.") from exc
+            lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+            pages.append({"page_number": page_number, "text": page_text, "lines": lines})
+            for line in lines:
+                match = re.match(r"^(.{1,80}?)\\s*[:：]\\s*(.+)$", line)
+                if match:
+                    key_values.append({"page": str(page_number), "label": match.group(1).strip(), "value": match.group(2).strip()})
+            # Extract actual PDF tables when PyMuPDF can detect them; never fabricate rows.
+            try:
+                finder = page.find_tables()
+                for table_index, table in enumerate(finder.tables, start=1):
+                    rows = table.extract()
+                    if rows:
+                        tables.append({"page": page_number, "table_number": table_index, "rows": rows})
+            except (AttributeError, Exception):
+                pass
+    finally:
+        document.close()
+    return {"pages": pages, "key_value_pairs": key_values, "tables": tables}
+
+
 def build_self_test_pdf() -> bytes:
     """Create a harmless in-memory invoice PDF for the public demo health check."""
     sample_text = """SAMPLE INDUSTRIES PRIVATE LIMITED
@@ -299,6 +335,7 @@ def run_self_test() -> dict[str, Any]:
         "test_document": "synthetic invoice generated in memory; no uploaded file used",
         "checks": checks,
         "fields": fields,
+        "document_content": document_content,
         "validation": validation,
         "ocr_used": ocr_used,
         "ocr_pages": ocr_pages,
@@ -394,6 +431,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         )
 
     fields = extract_fields(text)
+    document_content = extract_document_content(content, text)
     llm_used = False
     llm_status = "not_needed"
     llm_model = None
