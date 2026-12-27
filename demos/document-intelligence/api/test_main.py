@@ -1,6 +1,6 @@
 import unittest
 
-from main import extract_fields, run_self_test, select_primary_invoice, validate, classify_page, extract_key_value_pairs
+from main import extract_fields, run_self_test, select_primary_invoice, validate, classify_page, extract_key_value_pairs, protect_identifier_semantics
 
 # Regression coverage: multi-page PDFs must not mix invoice metadata. Updated after parser regex correction.
 
@@ -113,6 +113,49 @@ Grand Total
                 self.assertEqual(fields["total_amount"], total)
                 self.assertTrue(fields["supplier_gstin"])
                 self.assertTrue(fields["tax_amount"])
+
+
+    def test_separates_booking_reference_from_purchase_order(self):
+        text = """BIGTREE ENTERTAINMENT PVT LTD
+Invoice Number : TIN262777167254
+Date of issue : Thu, 12 Nov, 2026
+Booking ID : 0059C5-041CD2
+Customer GSTIN : -
+Customer Name : customer@example.com
+Customer Email : customer@example.com
+"""
+        fields = extract_fields(text)
+        self.assertEqual(fields["invoice_number"], "TIN262777167254")
+        self.assertEqual(fields["invoice_date"], "Thu, 12 Nov, 2026")
+        self.assertEqual(fields["booking_reference"], "0059C5-041CD2")
+        self.assertIsNone(fields["po_number"])
+        self.assertIsNone(fields["customer_gstin"])
+        self.assertEqual(fields["customer_email"], "customer@example.com")
+
+    def test_ai_identifier_safeguards_prevent_booking_id_and_buyer_gstin_misassignment(self):
+        source = """Invoice Number :
+TIN262777167254
+Booking ID :
+0059C5-041CD2
+Customer GSTIN :
+-
+"""
+        ai = {
+            "invoice_number": "TIN262777167254",
+            "po_number": "0059C5-041CD2",
+            "booking_reference": "0059C5-041CD2",
+            "supplier_gstin": "WRONGCUSTOMERGST",
+            "customer_gstin": "-",
+        }
+        rules = {"invoice_number": "TIN262777167254", "po_number": None,
+                 "booking_reference": None, "customer_gstin": None,
+                 "supplier_gstin": "27AABCB3428P1ZF"}
+        result = protect_identifier_semantics(ai, source, rules)
+        self.assertIsNone(result["po_number"])
+        self.assertEqual(result["booking_reference"], "0059C5-041CD2")
+        self.assertEqual(result["supplier_gstin"], "27AABCB3428P1ZF")
+        self.assertIsNone(result["customer_gstin"])
+
 
     def test_page_classifier_penalizes_transport_and_fee_documents(self):
         goods = classify_page("Tax Invoice\nSold By: ACME\nGSTIN: 27ABCDE1234F1Z5\nItem Description Qty HSN\nTaxable Value\nGrand Total")
