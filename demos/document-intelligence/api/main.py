@@ -31,7 +31,6 @@ app.add_middleware(
 )
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_OCR_PAGES = 50
 OCR_DPI_SCALE = 2.0
 MAX_LLM_TEXT_CHARS = 20000
 LLM_TIMEOUT_SECONDS = 30
@@ -231,7 +230,7 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
         ocr_pages: list[int] = []
         for index, page in enumerate(document):
             page_text = page.get_text("text").strip()
-            if len(page_text) < 20 and index < MAX_OCR_PAGES:
+            if len(page_text) < 20:
                 pixmap = page.get_pixmap(matrix=fitz.Matrix(OCR_DPI_SCALE, OCR_DPI_SCALE), alpha=False)
                 image = Image.open(BytesIO(pixmap.tobytes("png")))
                 try:
@@ -447,7 +446,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "validation": validation,
         "extracted_text": text,
         "text_characters": len(text),
-        "page_count": len(fitz.open(stream=content, filetype="pdf")),
+        "page_count": text.count("--- PAGE "),
         "content_note": "Complete readable text from the uploaded PDF. Scanned pages are OCR-based; verify against the original document.",
         "review_required": True,
     }
