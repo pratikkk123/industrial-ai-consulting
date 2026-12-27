@@ -454,7 +454,7 @@ def read_image_text(content: bytes) -> tuple[str, bytes]:
         image.save(output, format="PNG", optimize=True)
         png_bytes = output.getvalue()
         text = pytesseract.image_to_string(image, lang="eng", config="--psm 6", timeout=30).strip()
-        return f"--- PAGE 1 ---\\n{text}", png_bytes
+        return f"--- PAGE 1 ---\n{text}", png_bytes
     except RuntimeError as exc:
         raise HTTPException(status_code=422, detail="Photo OCR timed out. Try a clearer or smaller image.") from exc
     except Exception as exc:
