@@ -479,7 +479,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         if os.getenv("OPENAI_API_KEY"):
             llm_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
             try:
-                llm_fields = extract_with_llm(text)
+                llm_fields = extract_with_llm(selected_text)
                 for key in FIELD_KEYS:
                     if not fields.get(key) and llm_fields.get(key):
                         fields[key] = money_value(llm_fields[key]) if key in {"subtotal", "tax_amount", "total_amount"} else llm_fields[key]
@@ -521,6 +521,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "page_classification": page_scores,
         "validation": validation,
         "extracted_text": text,
+        "document_content": document_content,
         "text_characters": len(text),
         "page_count": text.count("--- PAGE "),
         "content_note": "Complete readable text from the uploaded PDF. Scanned pages are OCR-based; verify against the original document.",
