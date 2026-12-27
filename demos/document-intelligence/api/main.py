@@ -272,8 +272,8 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                     if not fields.get(key) and llm_fields.get(key):
                         fields[key] = money_value(llm_fields[key]) if key in {"subtotal", "tax_amount", "total_amount"} else llm_fields[key]
                         llm_added_fields.add(key)
-                llm_used = True
-                llm_status = "used"
+                llm_used = bool(llm_added_fields)
+                llm_status = "used" if llm_used else "no_fields_found"
             except (RuntimeError, ValueError, KeyError, TypeError) as exc:
                 llm_status = "error"
                 llm_error = str(exc)
