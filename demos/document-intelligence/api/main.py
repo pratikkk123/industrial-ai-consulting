@@ -38,7 +38,7 @@ ALLOWED_CONTENT_TYPES = {"application/pdf", "application/octet-stream"}
 
 FIELD_KEYS = [
     "supplier_name", "supplier_gstin", "invoice_number", "invoice_date",
-    "po_number", "subtotal", "tax_amount", "total_amount", "currency",
+    "po_number", "subtotal", "tax_amount", "total_amount", "currency", "hsn_sac",
     "gross_amount", "discount_amount", "product_description", "quantity",
 ]
 REQUIRED_FIELDS = ["supplier_name", "invoice_number", "invoice_date", "total_amount"]
@@ -85,7 +85,7 @@ def health() -> dict[str, str]:
 def clean(value: str | None) -> str | None:
     if not value:
         return None
-    value = re.sub(r"\s+", " ", value).strip(" \t\r\n:;-")
+    value = re.sub(r"\s+", " ", value).strip(" \t\r\n:;-,")
     return value or None
 
 
@@ -271,6 +271,10 @@ def extract_fields(text: str) -> dict[str, Any]:
         if qty_match:
             quantity = qty_match.group(1)
 
+    hsn_sac = first_match(normalized, [
+        r"\b(?:HSN/SAC|HSN|SAC)\s*[:：-]?\s*(\d{4,8})\b",
+    ])
+
     currency = None
     if "₹" in text or re.search(r"\bINR\b", text, re.I):
         currency = "INR"
@@ -295,6 +299,7 @@ def extract_fields(text: str) -> dict[str, Any]:
         "discount_amount": discount_amount,
         "product_description": product_description,
         "quantity": quantity,
+        "hsn_sac": hsn_sac,
     }
 
 def validate(fields: dict[str, Any]) -> dict[str, Any]:
@@ -431,6 +436,7 @@ def extract_document_content(content: bytes, extracted_text: str) -> dict[str, A
         "primary_invoice_page": None,
         "page_classification": [],
         "primary_invoice_text": "",
+        "line_items": [],
     }
 
 def build_self_test_pdf() -> bytes:
@@ -581,6 +587,18 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
     document_content["primary_invoice_page"] = selected_page
     document_content["page_classification"] = page_scores
     document_content["primary_invoice_text"] = selected_text
+    if fields.get("product_description") or fields.get("quantity") or fields.get("hsn_sac"):
+        document_content["line_items"] = [{
+            "description": fields.get("product_description"),
+            "hsn_sac": fields.get("hsn_sac"),
+            "quantity": fields.get("quantity"),
+            "gross_amount": fields.get("gross_amount"),
+            "discount_amount": fields.get("discount_amount"),
+            "taxable_value": fields.get("subtotal"),
+            "tax_amount": fields.get("tax_amount"),
+            "line_total": fields.get("total_amount"),
+            "source_page": selected_page,
+        }]
     llm_used = False
     llm_status = "not_needed"
     llm_model = None
