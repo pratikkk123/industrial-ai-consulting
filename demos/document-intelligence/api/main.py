@@ -108,7 +108,7 @@ def money_value(value: str | None) -> str | None:
 
 def split_pages(text: str) -> list[str]:
     """Split the extracted PDF text into page-local blocks."""
-    chunks = re.split(r"--- PAGE \\d+ ---", text)
+    chunks = re.split(r"--- PAGE \d+ ---", text)
     return [chunk.strip() for chunk in chunks if chunk.strip()]
 
 
@@ -118,11 +118,11 @@ def select_primary_invoice(text: str) -> tuple[str, int, list[dict[str, Any]]]:
     scores = []
     rules = [
         (r"tax invoice", 2, "tax invoice"),
-        (r"invoice\\s*(?:number|no\\.?|#)", 2, "invoice identifier"),
-        (r"grand\\s*total", 2, "grand total"),
-        (r"total\\s+items?\\s*:", 4, "item count"),
-        (r"hsn/sac|product\\s+title|handsets", 3, "product details"),
-        (r"taxable\\s+value", 1, "taxable value"),
+        (r"invoice\s*(?:number|no\.?|#)", 2, "invoice identifier"),
+        (r"grand\s*total", 2, "grand total"),
+        (r"total\s+items?\s*:", 4, "item count"),
+        (r"hsn/sac|product\s+title|handsets", 3, "product details"),
+        (r"taxable\s+value", 1, "taxable value"),
         (r"bill of supply", -3, "bill of supply"),
         (r"transported by gta|goods carriage", -2, "transport document"),
         (r"handling fee|credit card fee|protect promise fee", -2, "service fee"),
@@ -363,6 +363,7 @@ def run_self_test() -> dict[str, Any]:
     extracted_text, ocr_used, ocr_pages = read_pdf_text(content)
     fields = extract_fields(extracted_text)
     validation = validate(fields)
+    document_content = extract_document_content(content, extracted_text)
     expected = {
         "supplier_name": "SAMPLE INDUSTRIES PRIVATE LIMITED",
         "supplier_gstin": "27ABCDE1234F1Z5",
