@@ -382,41 +382,31 @@ def extract_fields(text: str) -> dict[str, Any]:
 
 
 def protect_identifier_semantics(ai_fields: dict[str, Any], source_text: str, rule_fields: dict[str, Any]) -> dict[str, Any]:
-    """Prevent AI from assigning booking/order/customer identifiers to invoice/PO/supplier fields."""
+    """Keep supplier, buyer, PO, booking and invoice identifiers in their own semantic fields."""
     result = dict(ai_fields)
-    source_lines = [line.strip() for line in source_text.splitlines() if line.strip()]
-    def labelled_value(label_pattern: str) -> str | None:
-        for index, line in enumerate(source_lines):
-            match = re.match(label_pattern + r"\s*[:：-]?\s*(.*)$", line, re.I)
-            if match:
-                value = clean(match.group(1))
-                if value:
-                    return value
-                if index + 1 < len(source_lines):
-                    return clean(source_lines[index + 1])
-        return None
-    explicit_po_value = labelled_value(r"(?:PO\s*(?:no\.?|number|#)?|purchase\s*order\s*(?:no\.?|number|#)?)")
-    booking_value = labelled_value(r"(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))")
-    customer_gstin_value = labelled_value(r"(?:customer|buyer)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)")
-    explicit_po = explicit_po_value
-    booking = booking_value
-    customer_gstin_match = customer_gstin_value
-    if explicit_po:
-        result["po_number"] = explicit_po
-    else:
+    def has_label(pattern: str) -> bool:
+        return bool(re.search(pattern, source_text, re.I | re.M))
+    po_label = has_label(r"^\\s*(?:PO\\s*(?:no\\.?|number|#)?|purchase\\s*order\\s*(?:no\\.?|number|#)?)\\s*[:：-]")
+    booking_label = has_label(r"^\\s*(?:booking\\s*(?:id|reference|no\\.?|number)|order\\s*(?:id|reference|no\\.?|number))\\s*[:：-]")
+    customer_gstin_label = has_label(r"^\\s*(?:customer|buyer)\\s*(?:GSTIN|VAT\\s*(?:No\\.?|Number)?|Tax\\s*ID)\\s*[:：-]")
+    if not po_label:
+        result["po_number"] = None
+    elif not result.get("po_number"):
         result["po_number"] = rule_fields.get("po_number")
-    if booking:
-        result["booking_reference"] = booking
-    else:
+    if not booking_label:
         result["booking_reference"] = rule_fields.get("booking_reference")
-    if customer_gstin_match:
-        result["customer_gstin"] = customer_gstin_match
-    else:
+    elif not result.get("booking_reference"):
+        result["booking_reference"] = rule_fields.get("booking_reference")
+    if not customer_gstin_label:
         result["customer_gstin"] = rule_fields.get("customer_gstin")
-    # Keep the seller's tax registration from a seller-associated text label where available.
+    elif str(result.get("customer_gstin") or "").strip() in {"-", "—", "N/A", "NA"}:
+        result["customer_gstin"] = None
     if rule_fields.get("supplier_gstin"):
         result["supplier_gstin"] = rule_fields["supplier_gstin"]
-    # An invoice number cannot be the same identifier as an explicitly labelled booking/order ID.
+    if rule_fields.get("customer_email") and not result.get("customer_email"):
+        result["customer_email"] = rule_fields["customer_email"]
+    if rule_fields.get("customer_name") and not result.get("customer_name"):
+        result["customer_name"] = rule_fields["customer_name"]
     invoice_candidate = clean(str(result.get("invoice_number") or ""))
     booking_candidate = clean(str(result.get("booking_reference") or ""))
     if invoice_candidate and booking_candidate and invoice_candidate.casefold() == booking_candidate.casefold():
