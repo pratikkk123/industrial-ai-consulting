@@ -113,31 +113,41 @@ def split_pages(text: str) -> list[str]:
     return [chunk.strip() for chunk in chunks if chunk.strip()]
 
 
+def classify_page(page: str) -> dict[str, Any]:
+    """Classify a page using supplier-neutral invoice and document signals."""
+    text = page.lower()
+    signals = {
+        "invoice_title": bool(re.search(r"\\b(tax invoice|invoice|commercial invoice|vat invoice|gst invoice)\\b", text)),
+        "invoice_id": bool(re.search(r"\\b(invoice|bill|document)\\s*(no\\.?|number|#)\\b", text)),
+        "seller": bool(re.search(r"\\b(sold by|sold to|supplier|vendor|seller|billed by|from)\\b", text)),
+        "tax_id": bool(re.search(r"\\b(gstin|vat\\s*(no|number)|tax id|tin)\\b", text)),
+        "line_items": bool(re.search(r"\\b(description|item description|product|particulars|item name|qty|quantity|hsn|sac|sku)\\b", text)),
+        "taxable": bool(re.search(r"\\b(taxable value|taxable amount|net amount|sub.?total)\\b", text)),
+        "total": bool(re.search(r"\\b(grand total|invoice total|total payable|amount due|net payable|total amount)\\b", text)),
+        "service_fee": bool(re.search(r"\\b(handling fee|convenience fee|credit card fee|protection fee|protect promise)\\b", text)),
+        "transport": bool(re.search(r"\\b(bill of supply|goods carriage|transportation bill|consignment note|lorry receipt)\\b", text)),
+        "credit_note": bool(re.search(r"\\b(credit note|debit note)\\b", text)),
+    }
+    score = (
+        2 * signals["invoice_title"] + 2 * signals["invoice_id"]
+        + signals["seller"] + signals["tax_id"] + 3 * signals["line_items"]
+        + signals["taxable"] + 2 * signals["total"]
+        - 4 * signals["service_fee"] - 3 * signals["transport"]
+        - 2 * signals["credit_note"]
+    )
+    return {"score": score, "signals": signals}
+
+
 def select_primary_invoice(text: str) -> tuple[str, int, list[dict[str, Any]]]:
-    """Rank pages and select the most likely main goods invoice."""
+    """Choose the strongest invoice page, preferring goods/service invoice evidence."""
     pages = split_pages(text) or [text]
     scores = []
-    rules = [
-        (r"tax invoice", 2, "tax invoice"),
-        (r"invoice\s*(?:number|no\.?|#)", 2, "invoice identifier"),
-        (r"grand\s*total", 2, "grand total"),
-        (r"total\s+items?\s*:", 4, "item count"),
-        (r"hsn/sac|product\s+title|handsets", 3, "product details"),
-        (r"taxable\s+value", 1, "taxable value"),
-        (r"bill of supply", -3, "bill of supply"),
-        (r"transported by gta|goods carriage", -2, "transport document"),
-        (r"handling fee|credit card fee|protect promise fee", -2, "service fee"),
-    ]
     for number, page in enumerate(pages, start=1):
-        score, reasons = 0, []
-        for pattern, points, reason in rules:
-            if re.search(pattern, page, re.I):
-                score += points
-                reasons.append(reason)
-        scores.append({"page": number, "score": score, "reasons": reasons})
+        result = classify_page(page)
+        scores.append({"page": number, **result})
+    # Prefer later pages only as a deterministic tie-breaker; evidence drives the score.
     chosen = max(scores, key=lambda item: (item["score"], item["page"]))
     return pages[chosen["page"] - 1], chosen["page"], scores
-
 
 def extract_fields(text: str) -> dict[str, Any]:
     """Extract common invoice labels without allowing regexes to span unrelated lines."""
@@ -334,29 +344,67 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
         raise HTTPException(status_code=422, detail=f"Unable to read this PDF: {exc}") from exc
 
 
+def normalize_label(label: str) -> str:
+    """Normalize OCR/PDF labels for stable duplicate detection."""
+    return re.sub(r"[^a-z0-9]+", " ", label.casefold()).strip()
+
+
+def classify_supporting_page(page_text: str) -> str:
+    text = page_text.casefold()
+    if re.search(r"\\b(credit card fee|handling fee|convenience fee|protect promise|protection fee)\\b", text):
+        return "fee_invoice"
+    if re.search(r"\\b(bill of supply|transportation bill|goods carriage|consignment note|lorry receipt)\\b", text):
+        return "transport_document"
+    if re.search(r"\\b(credit note|debit note)\\b", text):
+        return "adjustment_document"
+    page_type = classify_page(page_text)
+    if page_type["signals"]["invoice_title"] and page_type["signals"]["line_items"]:
+        return "invoice"
+    if page_type["signals"]["invoice_title"]:
+        return "invoice_or_service_document"
+    return "supporting_document"
+
+
+def extract_key_value_pairs(lines: list[str], page_number: int) -> list[dict[str, str]]:
+    """Extract only explicit same-line label/value pairs; suppress duplicate OCR lines."""
+    pairs: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for line in lines:
+        match = re.match(r"^\\s*([^:：]{1,80}?)\\s*[:：]\\s*(.+?)\\s*$", line)
+        if not match:
+            continue
+        label, value = match.group(1).strip(" -|"), match.group(2).strip()
+        if not label or not value:
+            continue
+        key = (normalize_label(label), re.sub(r"\\s+", " ", value).casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        pairs.append({"page": str(page_number), "label": label, "value": value})
+    return pairs
+
+
 def extract_document_content(content: bytes, extracted_text: str) -> dict[str, Any]:
-    """Preserve document-specific lines, labelled values and detectable PDF tables."""
+    """Return page-aware text, deduplicated key/value pairs, and real PDF tables."""
     pages: list[dict[str, Any]] = []
     key_values: list[dict[str, str]] = []
     tables: list[dict[str, Any]] = []
+    page_blocks = split_pages(extracted_text)
     document = fitz.open(stream=content, filetype="pdf")
     try:
         for page_number, page in enumerate(document, start=1):
-            page_text = page.get_text("text").strip()
-            if len(page_text) < 20:
-                pixmap = page.get_pixmap(matrix=fitz.Matrix(OCR_DPI_SCALE, OCR_DPI_SCALE), alpha=False)
-                image = Image.open(BytesIO(pixmap.tobytes("png")))
-                try:
-                    page_text = pytesseract.image_to_string(image, lang="eng", config="--psm 6", timeout=20).strip()
-                except RuntimeError as exc:
-                    raise HTTPException(status_code=422, detail=f"OCR timed out on page {page_number}.") from exc
+            # Reuse the text already extracted (including OCR) to avoid a second OCR pass.
+            page_text = page_blocks[page_number - 1] if page_number <= len(page_blocks) else page.get_text("text").strip()
             lines = [line.strip() for line in page_text.splitlines() if line.strip()]
-            pages.append({"page_number": page_number, "text": page_text, "lines": lines})
-            for line in lines:
-                match = re.match(r"^(.{1,80}?)\s*[:：]\s*(.+)$", line)
-                if match:
-                    key_values.append({"page": str(page_number), "label": match.group(1).strip(), "value": match.group(2).strip()})
-            # Extract actual PDF tables when PyMuPDF can detect them; never fabricate rows.
+            page_type = classify_supporting_page(page_text)
+            pages.append({
+                "page_number": page_number,
+                "document_type": page_type,
+                "is_primary_invoice_candidate": page_type in {"invoice", "invoice_or_service_document"},
+                "text": page_text,
+                "lines": lines,
+            })
+            key_values.extend(extract_key_value_pairs(lines, page_number))
             try:
                 finder = page.find_tables()
                 for table_index, table in enumerate(finder.tables, start=1):
@@ -367,8 +415,23 @@ def extract_document_content(content: bytes, extracted_text: str) -> dict[str, A
                 pass
     finally:
         document.close()
-    return {"pages": pages, "key_value_pairs": key_values, "tables": tables}
 
+    # Remove exact repeated key/value records while preserving page provenance.
+    unique_pairs = []
+    seen_pairs = set()
+    for pair in key_values:
+        key = (pair["page"], normalize_label(pair["label"]), re.sub(r"\\s+", " ", pair["value"]).casefold())
+        if key not in seen_pairs:
+            seen_pairs.add(key)
+            unique_pairs.append(pair)
+    return {
+        "pages": pages,
+        "key_value_pairs": unique_pairs,
+        "tables": tables,
+        "primary_invoice_page": None,
+        "page_classification": [],
+        "primary_invoice_text": "",
+    }
 
 def build_self_test_pdf() -> bytes:
     """Create a harmless in-memory invoice PDF for the public demo health check."""
