@@ -64,10 +64,20 @@ def root() -> dict[str, str]:
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    try:
+        tesseract_version = str(pytesseract.get_tesseract_version())
+        languages = pytesseract.get_languages(config="")
+        ocr_available = "eng" in languages
+    except Exception:
+        tesseract_version = "unavailable"
+        ocr_available = False
+
     return {
-        "status": "ok",
+        "status": "ok" if ocr_available else "degraded",
         "service": "document-intelligence",
-        "ocr": "tesseract",
+        "ocr": "available" if ocr_available else "unavailable",
+        "ocr_version": tesseract_version,
+        "english_language": "available" if ocr_available else "unavailable",
         "llm": "configured" if os.getenv("OPENAI_API_KEY") else "not_configured",
     }
 
