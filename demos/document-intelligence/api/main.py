@@ -275,7 +275,7 @@ def extract_fields(text: str) -> dict[str, Any]:
         r"(?:document\s*(?:no\.?|number))\s*[:：-]?\s*(.*)$",
     ])
     invoice_date = line_value([
-        r"(?:invoice\s*date|bill\s*date|document\s*date|date)\s*[:：-]?\s*(.*)$",
+        r"(?:invoice\s*date|bill\s*date|document\s*date|date\s+of\s+issue|issued\s+date|date)\s*[:：-]?\s*(.*)$",
     ])
     if not invoice_date:
         for index, line in enumerate(lines[:-1]):
