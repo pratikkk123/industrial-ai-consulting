@@ -770,7 +770,11 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                 item["tax_amount"] = str(sum(parsed_tax).quantize(Decimal("0.01"))) if parsed_tax else None
             ai_details = ai_result.get("document_details") or []
             ai_notes = ai_result.get("extraction_notes") or []
-            if ai_line_items:\n                for line_item in ai_line_items:\n                    if not line_item.get("source_page"):\n                        line_item["source_page"] = selected_page\n                document_content["line_items"] = ai_line_items
+            if ai_line_items:
+                for line_item in ai_line_items:
+                    if not line_item.get("source_page"):
+                        line_item["source_page"] = selected_page
+                document_content["line_items"] = ai_line_items
             document_content["ai_document_type"] = ai_result.get("document_type")
             document_content["payment_reference"] = ai_result.get("payment_reference")
             document_content["payment_amount"] = ai_result.get("payment_amount")
