@@ -174,12 +174,19 @@ def extract_fields(text: str) -> dict[str, Any]:
         r"\bGSTIN\s*(?:No\.?\s*)?[:：-]?\s*([0-9A-Z]{15})\b",
     ])
     invoice_number = line_value([
-        r"(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number|#))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number|#))\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
         r"(?:document\s*(?:no\.?|number))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
     invoice_date = line_value([
         r"(?:invoice\s*date|bill\s*date|document\s*date|date)\s*[:：-]?\s*(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[- ]+[A-Za-z]{3,9}[- ,]+\d{4})\b",
     ])
+    if not invoice_date:
+        for index, line in enumerate(lines[:-1]):
+            if re.match(r"(?:invoice\s*date|bill\s*date|document\s*date)\s*:?$", line, re.I):
+                match = re.search(r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b", lines[index + 1])
+                if match:
+                    invoice_date = match.group(1)
+                    break
     po_number = line_value([
         r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
@@ -215,6 +222,13 @@ def extract_fields(text: str) -> dict[str, Any]:
         r"(?:grand\s*total|invoice\s*total|total\s*amount|net\s*payable|amount\s*due|balance\s*due|total\s*payable|payable\s*amount)\s*[:：-]?\s*(.+)$",
         r"^total\s*[:：-]\s*(.+)$",
     ])
+    if not total_amount:
+        for index, line in enumerate(lines[:-1]):
+            if re.match(r"grand\s*total\s*:?$", line, re.I):
+                values = re.findall(r"[0-9][0-9,]*(?:\.\d{1,2})?", lines[index + 1])
+                if values:
+                    total_amount = money_value(values[-1])
+                    break
 
     currency = None
     if "₹" in text or re.search(r"\bINR\b", text, re.I):
