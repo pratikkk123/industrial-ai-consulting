@@ -736,28 +736,33 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         ai_status = "not_configured"
         ai_error = "Set OPENAI_API_KEY in the Render service environment to enable primary AI extraction."
     validation = validate(fields)
-    if llm_used:
-        validation["warnings"].append("Some values may have been suggested by an LLM. Verify every field against the source invoice.")
+    if ai_used:
+        validation["warnings"].append("AI-extracted values require human review against the source document.")
         validation["is_valid"] = False
 
     field_status = {
-        key: ("LLM suggestion" if key in llm_added_fields else ("Extracted" if fields[key] else "Not found"))
+        key: ("AI extracted" if ai_used and fields[key] else ("Rule/OCR extracted" if fields[key] else "Not found"))
         for key in FIELD_KEYS
     }
     return {
         "filename": Path(file.filename or "invoice.pdf").name,
         "extraction_mode": (
-            "Python rules + Tesseract OCR + LLM fallback" if ocr_used and llm_used else
-            "Python rules + LLM fallback" if llm_used else
-            "Python rules + Tesseract OCR" if ocr_used else
-            "Python rules (PDF text)"
+            "Multimodal AI + OCR + Python validation" if ai_used and ocr_used else
+            "Multimodal AI + PDF text + Python validation" if ai_used else
+            "Rules/OCR fallback (AI not configured or unavailable)" if ocr_used else
+            "Rules/PDF text fallback (AI not configured or unavailable)"
         ),
         "ocr_used": ocr_used,
         "ocr_pages": ocr_pages,
-        "llm_used": llm_used,
-        "llm_status": llm_status,
-        "llm_model": llm_model,
-        "llm_error": llm_error,
+        "ai_used": ai_used,
+        "ai_status": ai_status,
+        "ai_model": ai_model if ai_used else None,
+        "ai_error": ai_error,
+        "llm_used": ai_used,
+        "llm_status": ai_status,
+        "llm_model": ai_model if ai_used else None,
+        "llm_error": ai_error,
+        "ai_line_items_count": len(ai_line_items),
         "fields": fields,
         "field_status": field_status,
         "selected_invoice_page": selected_page,
