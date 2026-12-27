@@ -1,6 +1,9 @@
 import unittest
+from io import BytesIO
 
-from main import extract_fields, run_self_test, select_primary_invoice, validate, classify_page, extract_key_value_pairs, protect_identifier_semantics
+from PIL import Image, ImageDraw, ImageFont
+
+from main import extract_fields, run_self_test, select_primary_invoice, validate, classify_page, extract_key_value_pairs, protect_identifier_semantics, read_image_text, extract_image_document_content
 
 # Regression coverage: multi-page PDFs must not mix invoice metadata. Updated after parser regex correction.
 
@@ -168,6 +171,32 @@ Customer GSTIN :
         pairs = extract_key_value_pairs(["SAC: 998599", "SAC: 998599", "Phone: xxxxxxxxxx", "Phone: xxxxxxxxxx"], 5)
         self.assertEqual(len(pairs), 2)
         self.assertEqual(pairs[0]["label"], "SAC")
+
+    def test_reads_photo_upload_and_extracts_page_details(self):
+        image = Image.new("RGB", (1800, 800), "white")
+        draw = ImageDraw.Draw(image)
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 42)
+        except OSError:
+            font = ImageFont.load_default()
+        lines = [
+            "NORTHSTAR INDUSTRIALS LTD",
+            "TAX INVOICE",
+            "Invoice Number: PHOTO-2026-01",
+            "Invoice Date: 27-12-2026",
+            "Grand Total: 2950.00",
+        ]
+        for index, line in enumerate(lines):
+            draw.text((70, 70 + index * 120), line, fill="black", font=font)
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        text, png_bytes = read_image_text(buffer.getvalue())
+        self.assertTrue(png_bytes.startswith(b"\\x89PNG"))
+        self.assertIn("NORTHSTAR", text.upper())
+        self.assertIn("PHOTO-2026-01", text)
+        content = extract_image_document_content(text)
+        self.assertEqual(content["pages"][0]["page_number"], 1)
+        self.assertTrue(content["key_value_pairs"])
 
     def test_missing_required_fields_are_reported(self):
         fields = extract_fields("SAMPLE INDUSTRIES PRIVATE LIMITED\nSubtotal: 100.00")
