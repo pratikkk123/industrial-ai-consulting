@@ -260,6 +260,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
     llm_status = "not_needed"
     llm_model = None
     llm_error = None
+    llm_added_fields: set[str] = set()
 
     # Call the LLM only when one or more required fields were not found by deterministic rules.
     if any(not fields.get(key) for key in REQUIRED_FIELDS):
@@ -270,6 +271,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                 for key in FIELD_KEYS:
                     if not fields.get(key) and llm_fields.get(key):
                         fields[key] = money_value(llm_fields[key]) if key in {"subtotal", "tax_amount", "total_amount"} else llm_fields[key]
+                        llm_added_fields.add(key)
                 llm_used = True
                 llm_status = "used"
             except (RuntimeError, ValueError, KeyError, TypeError) as exc:
@@ -284,7 +286,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         validation["is_valid"] = False
 
     field_status = {
-        key: ("LLM suggestion" if llm_used and key in fields and fields[key] else ("Extracted" if fields[key] else "Not found"))
+        key: ("LLM suggestion" if key in llm_added_fields else ("Extracted" if fields[key] else "Not found"))
         for key in FIELD_KEYS
     }
     return {
