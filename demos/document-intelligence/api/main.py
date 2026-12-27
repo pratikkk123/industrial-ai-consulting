@@ -272,7 +272,7 @@ def extract_document_content(content: bytes, extracted_text: str) -> dict[str, A
             lines = [line.strip() for line in page_text.splitlines() if line.strip()]
             pages.append({"page_number": page_number, "text": page_text, "lines": lines})
             for line in lines:
-                match = re.match(r"^(.{1,80}?)\\s*[:：]\\s*(.+)$", line)
+                match = re.match(r"^(.{1,80}?)\s*[:：]\s*(.+)$", line)
                 if match:
                     key_values.append({"page": str(page_number), "label": match.group(1).strip(), "value": match.group(2).strip()})
             # Extract actual PDF tables when PyMuPDF can detect them; never fabricate rows.
@@ -282,7 +282,7 @@ def extract_document_content(content: bytes, extracted_text: str) -> dict[str, A
                     rows = table.extract()
                     if rows:
                         tables.append({"page": page_number, "table_number": table_index, "rows": rows})
-            except (AttributeError, Exception):
+            except Exception:
                 pass
     finally:
         document.close()
