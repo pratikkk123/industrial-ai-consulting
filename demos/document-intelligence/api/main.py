@@ -214,7 +214,7 @@ def extract_fields(text: str) -> dict[str, Any]:
                     # Many supplier PDFs place the label and value on adjacent lines.
                     for following in lines[index + 1:index + 3]:
                         candidate = clean(following)
-                        if candidate and not re.match(r"^[A-Za-z][A-Za-z /()&.-]{1,35}\s*[:：]?$", candidate):
+                        if candidate and not re.match(r"^[A-Za-z][^:：]{0,60}\s*[:：]", candidate):
                             return candidate
         return None
 
