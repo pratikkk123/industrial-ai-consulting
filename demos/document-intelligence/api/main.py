@@ -784,7 +784,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             document_content["primary_invoice_text"] = ""
             document_content["ocr_warning"] = "OCR did not produce usable text; multimodal AI will inspect the rendered page image."
             document_content["page_count"] = page_count
-            text = f"--- PAGE 1 ---\\n[Image-only page {selected_page}; rely on the attached rendered page image for extraction.]"
+            text = f"--- PAGE 1 ---\n[Image-only page {selected_page}; rely on the attached rendered page image for extraction.]"
         else:
             selected_text, selected_page, page_scores = select_primary_invoice(text)
             fields = extract_fields(selected_text)
