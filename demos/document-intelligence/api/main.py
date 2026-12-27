@@ -16,10 +16,10 @@ app = FastAPI(
     description="Extract and validate common supplier invoice fields from PDF files.",
 )
 
-# Replace "*" with the exact deployed GitHub Pages origin before using real documents.
+# Allow only the deployed GitHub Pages origin.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["https://pratikkk123.github.io"],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
