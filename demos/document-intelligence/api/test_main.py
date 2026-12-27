@@ -2,6 +2,8 @@ import unittest
 
 from main import extract_fields, run_self_test, select_primary_invoice, validate
 
+# Regression coverage: multi-page PDFs must not mix invoice metadata.
+
 
 class InvoiceExtractionTests(unittest.TestCase):
     def setUp(self):
