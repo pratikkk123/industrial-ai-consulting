@@ -622,6 +622,16 @@ def extract_with_llm(text: str, page_image: bytes | None = None) -> dict[str, An
     return parsed
 
 
+def render_invoice_page(content: bytes, page_number: int) -> bytes:
+    """Render the selected invoice page for multimodal layout and table understanding."""
+    try:
+        with fitz.open(stream=content, filetype="pdf") as pdf:
+            page = pdf.load_page(max(0, page_number - 1))
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(1.35, 1.35), alpha=False)
+            return pixmap.tobytes("png")
+    except Exception as exc:
+        raise RuntimeError("Could not render the selected invoice page for AI analysis.") from exc
+
 @app.post("/api/extract")
 async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = (file.filename or "").lower()
