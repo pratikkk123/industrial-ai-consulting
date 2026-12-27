@@ -191,7 +191,7 @@ Customer GSTIN :
         buffer = BytesIO()
         image.save(buffer, format="PNG")
         text, png_bytes = read_image_text(buffer.getvalue())
-        self.assertTrue(png_bytes.startswith(b"\\x89PNG"))
+        self.assertTrue(png_bytes.startswith(bytes([137, 80, 78, 71])))
         self.assertIn("NORTHSTAR", text.upper())
         self.assertIn("PHOTO-2026-01", text)
         content = extract_image_document_content(text)
