@@ -39,6 +39,7 @@ ALLOWED_CONTENT_TYPES = {"application/pdf", "application/octet-stream"}
 FIELD_KEYS = [
     "supplier_name", "supplier_gstin", "invoice_number", "invoice_date",
     "po_number", "subtotal", "tax_amount", "total_amount", "currency",
+    "gross_amount", "discount_amount", "product_description", "quantity",
 ]
 REQUIRED_FIELDS = ["supplier_name", "invoice_number", "invoice_date", "total_amount"]
 
@@ -230,6 +231,32 @@ def extract_fields(text: str) -> dict[str, Any]:
                     total_amount = money_value(values[-1])
                     break
 
+    gross_amount = discount_amount = product_description = quantity = None
+    if re.search(r"total\\s+items?|hsn/sac|handsets|product\\s+title", normalized, re.I):
+        igst_index = normalized.lower().find("igst")
+        if igst_index >= 0:
+            monetary_values = re.findall(
+                r"(?<![A-Za-z0-9])(-?\\d[\\d,]*\\.\\d{2})(?![A-Za-z0-9])",
+                normalized[igst_index:],
+            )
+            if len(monetary_values) >= 5:
+                gross_amount = money_value(monetary_values[0])
+                discount_amount = money_value(monetary_values[1])
+                subtotal = money_value(monetary_values[2])
+                tax_amount = money_value(monetary_values[3])
+                if not total_amount:
+                    total_amount = money_value(monetary_values[4])
+        item_match = re.search(
+            r"HSN/SAC:\\s*\\d+\\s*\\n(.+?)\\n(?:Warranty:|\\d+\\s*\\[IMEI)",
+            normalized,
+            re.I | re.S,
+        )
+        if item_match:
+            product_description = clean(item_match.group(1))
+        qty_match = re.search(r"Total\\s+items?\\s*:\\s*(\\d+)", normalized, re.I)
+        if qty_match:
+            quantity = qty_match.group(1)
+
     currency = None
     if "₹" in text or re.search(r"\bINR\b", text, re.I):
         currency = "INR"
@@ -250,6 +277,10 @@ def extract_fields(text: str) -> dict[str, Any]:
         "tax_amount": tax_amount,
         "total_amount": total_amount,
         "currency": currency,
+        "gross_amount": gross_amount,
+        "discount_amount": discount_amount,
+        "product_description": product_description,
+        "quantity": quantity,
     }
 
 def validate(fields: dict[str, Any]) -> dict[str, Any]:
