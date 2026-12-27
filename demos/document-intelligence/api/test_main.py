@@ -1,6 +1,6 @@
 import unittest
 
-from main import extract_fields, run_self_test, select_primary_invoice, validate
+from main import extract_fields, run_self_test, select_primary_invoice, validate, classify_page, extract_key_value_pairs
 
 # Regression coverage: multi-page PDFs must not mix invoice metadata. Updated after parser regex correction.
 
@@ -96,6 +96,33 @@ Grand Total
         self.assertEqual(fields["discount_amount"], "-8000.00")
         self.assertEqual(fields["product_description"], "Apple iPhone 17 (Black, 256 GB)")
         self.assertEqual(fields["quantity"], "1")
+
+
+    def test_supports_different_supplier_label_conventions(self):
+        examples = [
+            ("ACME COMPONENTS PRIVATE LIMITED\\nVendor Name: ACME COMPONENTS PRIVATE LIMITED\\nVAT No: 27ABCDE1234F1Z5\\nCommercial Invoice No: AC-7781\\nInvoice Date: 12/11/2026\\nNet Amount: 2500.00\\nVAT Amount: 450.00\\nAmount Due: 2950.00",
+             "ACME COMPONENTS PRIVATE LIMITED", "AC-7781", "2950.00"),
+            ("NORTHSTAR INDUSTRIALS LTD\\nSeller: NORTHSTAR INDUSTRIALS LTD\\nGSTIN: 29AACCF0683K1ZD\\nBill No: NS/2026/91\\nBill Date: 2026-11-12\\nSub Total: 5000.00\\nIGST: 900.00\\nTotal Payable: 5900.00",
+             "NORTHSTAR INDUSTRIALS LTD", "NS/2026/91", "5900.00"),
+        ]
+        for text, supplier, invoice_no, total in examples:
+            with self.subTest(supplier=supplier):
+                fields = extract_fields(text)
+                self.assertEqual(fields["supplier_name"], supplier)
+                self.assertEqual(fields["invoice_number"], invoice_no)
+                self.assertEqual(fields["total_amount"], total)
+
+    def test_page_classifier_penalizes_transport_and_fee_documents(self):
+        goods = classify_page("Tax Invoice\\nSold By: ACME\\nGSTIN: 27ABCDE1234F1Z5\\nItem Description Qty HSN\\nTaxable Value\\nGrand Total")
+        fee = classify_page("Tax Invoice\\nCredit Card Fee\\nGrand Total")
+        transport = classify_page("Bill of Supply\\nTransportation Bill\\nConsignment Note")
+        self.assertGreater(goods["score"], fee["score"])
+        self.assertGreater(goods["score"], transport["score"])
+
+    def test_key_value_extraction_deduplicates_repeated_labels_and_values(self):
+        pairs = extract_key_value_pairs(["SAC: 998599", "SAC: 998599", "Phone: xxxxxxxxxx", "Phone: xxxxxxxxxx"], 5)
+        self.assertEqual(len(pairs), 2)
+        self.assertEqual(pairs[0]["label"], "SAC")
 
     def test_missing_required_fields_are_reported(self):
         fields = extract_fields("SAMPLE INDUSTRIES PRIVATE LIMITED\nSubtotal: 100.00")
