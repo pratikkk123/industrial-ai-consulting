@@ -1,6 +1,6 @@
 import unittest
 
-from main import extract_fields, run_self_test, validate
+from main import extract_fields, run_self_test, select_primary_invoice, validate
 
 
 class InvoiceExtractionTests(unittest.TestCase):
@@ -35,6 +35,65 @@ Currency: INR
         text = self.invoice + "Total Tax: 1800.00\n"
         fields = extract_fields(text)
         self.assertEqual(fields["tax_amount"], "1800.00")
+
+    def test_selects_product_invoice_page_in_multi_document_pdf(self):
+        text = """--- PAGE 1 ---
+Tax Invoice
+Sold By: Flipkart Internet Private Limited
+GSTIN - 29AACCF0683K1ZD
+Invoice Number MXAAL27003366602
+Invoice Date:
+08-07-2026
+Grand Total
+₹ 424.00
+Offer Handling Fee
+--- PAGE 4 ---
+Tax Invoice
+Sold By: INTERNATIONAL VALUE RETAIL PRIVATE LIMITED
+GSTIN - 19AADCI0964K2Z9
+Invoice Number # LBAAANB270008741
+Invoice Date:
+08-07-2026
+Grand Total
+₹ 220.00
+Protect Promise Fee
+--- PAGE 5 ---
+Tax Invoice
+Sold By: INTERNATIONAL VALUE RETAIL PRIVATE LIMITED
+GSTIN - 19AADCI0964K2Z9
+Invoice Number # LIAGZSD270000120
+Invoice Date:
+08-07-2026
+Total items: 1
+Product
+HSN/SAC: 85171300
+Apple iPhone 17 (Black,
+256 GB)
+Warranty: Apple One Year
+IGST
+1
+82325.00
+-8000.00
+62987.29
+11337.71
+74325.00
+Grand Total
+₹ 74325.00
+"""
+        selected, page, scores = select_primary_invoice(text)
+        fields = extract_fields(selected)
+        self.assertEqual(page, 3)
+        self.assertEqual(fields["supplier_name"], "INTERNATIONAL VALUE RETAIL PRIVATE LIMITED")
+        self.assertEqual(fields["supplier_gstin"], "19AADCI0964K2Z9")
+        self.assertEqual(fields["invoice_number"], "LIAGZSD270000120")
+        self.assertEqual(fields["invoice_date"], "08-07-2026")
+        self.assertEqual(fields["subtotal"], "62987.29")
+        self.assertEqual(fields["tax_amount"], "11337.71")
+        self.assertEqual(fields["total_amount"], "74325.00")
+        self.assertEqual(fields["gross_amount"], "82325.00")
+        self.assertEqual(fields["discount_amount"], "-8000.00")
+        self.assertEqual(fields["product_description"], "Apple iPhone 17 (Black, 256 GB)")
+        self.assertEqual(fields["quantity"], "1")
 
     def test_missing_required_fields_are_reported(self):
         fields = extract_fields("SAMPLE INDUSTRIES PRIVATE LIMITED\nSubtotal: 100.00")
