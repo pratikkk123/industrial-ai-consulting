@@ -100,9 +100,9 @@ Grand Total
 
     def test_supports_different_supplier_label_conventions(self):
         examples = [
-            ("ACME COMPONENTS PRIVATE LIMITED\\nVendor Name: ACME COMPONENTS PRIVATE LIMITED\\nVAT No: 27ABCDE1234F1Z5\\nCommercial Invoice No: AC-7781\\nInvoice Date: 12/11/2026\\nNet Amount: 2500.00\\nVAT Amount: 450.00\\nAmount Due: 2950.00",
+            ("ACME COMPONENTS PRIVATE LIMITED\nVendor Name: ACME COMPONENTS PRIVATE LIMITED\nVAT No: 27ABCDE1234F1Z5\nCommercial Invoice No: AC-7781\nInvoice Date: 12/11/2026\nNet Amount: 2500.00\nVAT Amount: 450.00\nAmount Due: 2950.00",
              "ACME COMPONENTS PRIVATE LIMITED", "AC-7781", "2950.00"),
-            ("NORTHSTAR INDUSTRIALS LTD\\nSeller: NORTHSTAR INDUSTRIALS LTD\\nGSTIN: 29AACCF0683K1ZD\\nBill No: NS/2026/91\\nBill Date: 2026-11-12\\nSub Total: 5000.00\\nIGST: 900.00\\nTotal Payable: 5900.00",
+            ("NORTHSTAR INDUSTRIALS LTD\nSeller: NORTHSTAR INDUSTRIALS LTD\nGSTIN: 29AACCF0683K1ZD\nBill No: NS/2026/91\nBill Date: 2026-11-12\nSub Total: 5000.00\nIGST: 900.00\nTotal Payable: 5900.00",
              "NORTHSTAR INDUSTRIALS LTD", "NS/2026/91", "5900.00"),
         ]
         for text, supplier, invoice_no, total in examples:
@@ -115,9 +115,9 @@ Grand Total
                 self.assertTrue(fields["tax_amount"])
 
     def test_page_classifier_penalizes_transport_and_fee_documents(self):
-        goods = classify_page("Tax Invoice\\nSold By: ACME\\nGSTIN: 27ABCDE1234F1Z5\\nItem Description Qty HSN\\nTaxable Value\\nGrand Total")
-        fee = classify_page("Tax Invoice\\nCredit Card Fee\\nGrand Total")
-        transport = classify_page("Bill of Supply\\nTransportation Bill\\nConsignment Note")
+        goods = classify_page("Tax Invoice\nSold By: ACME\nGSTIN: 27ABCDE1234F1Z5\nItem Description Qty HSN\nTaxable Value\nGrand Total")
+        fee = classify_page("Tax Invoice\nCredit Card Fee\nGrand Total")
+        transport = classify_page("Bill of Supply\nTransportation Bill\nConsignment Note")
         self.assertGreater(goods["score"], fee["score"])
         self.assertGreater(goods["score"], transport["score"])
 
