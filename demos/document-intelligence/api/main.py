@@ -105,7 +105,7 @@ def root() -> dict[str, str]:
         "version": app.version,
         "health": "/health",
         "extract": "/api/extract",
-        "llm_fallback": "optional",
+        "ai_extraction": "multimodal primary; OPENAI_API_KEY required",
     }
 
 
@@ -125,7 +125,8 @@ def health() -> dict[str, str]:
         "ocr": "available" if ocr_available else "unavailable",
         "ocr_version": tesseract_version,
         "english_language": "available" if ocr_available else "unavailable",
-        "llm": "configured" if os.getenv("OPENAI_API_KEY") else "not_configured",
+        "ai": "configured" if os.getenv("OPENAI_API_KEY") else "not_configured",
+        "ai_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
     }
 
 
