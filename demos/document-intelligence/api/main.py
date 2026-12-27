@@ -4,6 +4,7 @@ import json
 import base64
 import os
 import re
+import secrets
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
@@ -13,7 +14,7 @@ from urllib.request import Request, urlopen
 
 import fitz
 import pytesseract
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, ImageOps
 
@@ -941,7 +942,10 @@ def _drive_folder_id(name: str) -> str:
 
 
 @app.get("/api/drive/status")
-def drive_status() -> dict[str, Any]:
+def drive_status(x_drive_batch_token: str | None = Header(default=None)) -> dict[str, Any]:
+    expected = os.getenv("DRIVE_BATCH_TOKEN", "")
+    if not expected or not x_drive_batch_token or not secrets.compare_digest(expected, x_drive_batch_token):
+        raise HTTPException(status_code=401, detail="A valid Drive batch token is required.")
     try:
         service = _google_drive_service()
         input_id = _drive_folder_id("DRIVE_INPUT_FOLDER_ID")
@@ -1024,8 +1028,11 @@ def _invoice_workbook_bytes(records: list[dict[str, Any]], logs: list[dict[str, 
 
 
 @app.post("/api/drive/process-batch")
-async def drive_process_batch() -> dict[str, Any]:
+async def drive_process_batch(x_drive_batch_token: str | None = Header(default=None)) -> dict[str, Any]:
     """Fetch up to 10 unprocessed invoices from the shared Drive input folder and save one XLSX."""
+    expected = os.getenv("DRIVE_BATCH_TOKEN", "")
+    if not expected or not x_drive_batch_token or not secrets.compare_digest(expected, x_drive_batch_token):
+        raise HTTPException(status_code=401, detail="A valid Drive batch token is required.")
     from starlette.datastructures import Headers
     from starlette.datastructures import UploadFile as StarletteUploadFile
     from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
