@@ -182,10 +182,10 @@ def extract_fields(text: str) -> dict[str, Any]:
         ])
 
     gstin = first_match(normalized, [
-        r"\bGSTIN\s*(?:No\.?\s*)?[:：-]?\s*([0-9A-Z]{15})\b",
+        r"\b(?:GSTIN|VAT\s*(?:No\.?|Number)?|TIN|Tax\s*ID)\s*[:：-]?\s*([0-9A-Z-]{8,20})\b",
     ])
     invoice_number = line_value([
-        r"(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number|#))\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:(?:commercial|tax|sales)\s+)?(?:invoice|bill)\s*(?:no\.?|number|#)\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
         r"(?:document\s*(?:no\.?|number))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
     invoice_date = line_value([
@@ -211,7 +211,7 @@ def extract_fields(text: str) -> dict[str, Any]:
     # Prefer an explicit aggregate tax line. Otherwise add the individual
     # GST components (CGST + SGST, or IGST) instead of returning only one line.
     tax_amount = amount_value([
-        r"(?:total\s+tax|tax\s+amount|GST\s+amount)\s*[:：-]?\s*(.+)$",
+        r"(?:total\s+tax|tax\s+amount|GST\s+amount|VAT\s+amount)\s*[:：-]?\s*(.+)$",
     ])
     if tax_amount is None:
         component_values = []
