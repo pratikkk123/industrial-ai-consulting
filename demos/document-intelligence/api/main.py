@@ -356,11 +356,11 @@ def normalize_label(label: str) -> str:
 
 def classify_supporting_page(page_text: str) -> str:
     text = page_text.casefold()
-    if re.search(r"\\b(credit card fee|handling fee|convenience fee|protect promise|protection fee)\\b", text):
+    if re.search(r"\b(credit card fee|handling fee|convenience fee|protect promise|protection fee)\b", text):
         return "fee_invoice"
-    if re.search(r"\\b(bill of supply|transportation bill|goods carriage|consignment note|lorry receipt)\\b", text):
+    if re.search(r"\b(bill of supply|transportation bill|goods carriage|consignment note|lorry receipt)\b", text):
         return "transport_document"
-    if re.search(r"\\b(credit note|debit note)\\b", text):
+    if re.search(r"\b(credit note|debit note)\b", text):
         return "adjustment_document"
     page_type = classify_page(page_text)
     if page_type["signals"]["invoice_title"] and page_type["signals"]["line_items"]:
@@ -375,13 +375,13 @@ def extract_key_value_pairs(lines: list[str], page_number: int) -> list[dict[str
     pairs: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for line in lines:
-        match = re.match(r"^\\s*([^:：]{1,80}?)\\s*[:：]\\s*(.+?)\\s*$", line)
+        match = re.match(r"^\s*([^:：]{1,80}?)\s*[:：]\s*(.+?)\s*$", line)
         if not match:
             continue
         label, value = match.group(1).strip(" -|"), match.group(2).strip()
         if not label or not value:
             continue
-        key = (normalize_label(label), re.sub(r"\\s+", " ", value).casefold())
+        key = (normalize_label(label), re.sub(r"\s+", " ", value).casefold())
         if key in seen:
             continue
         seen.add(key)
@@ -425,7 +425,7 @@ def extract_document_content(content: bytes, extracted_text: str) -> dict[str, A
     unique_pairs = []
     seen_pairs = set()
     for pair in key_values:
-        key = (pair["page"], normalize_label(pair["label"]), re.sub(r"\\s+", " ", pair["value"]).casefold())
+        key = (pair["page"], normalize_label(pair["label"]), re.sub(r"\s+", " ", pair["value"]).casefold())
         if key not in seen_pairs:
             seen_pairs.add(key)
             unique_pairs.append(pair)
