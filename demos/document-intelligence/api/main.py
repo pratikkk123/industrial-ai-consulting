@@ -232,11 +232,11 @@ def extract_fields(text: str) -> dict[str, Any]:
                     break
 
     gross_amount = discount_amount = product_description = quantity = None
-    if re.search(r"total\\s+items?|hsn/sac|handsets|product\\s+title", normalized, re.I):
+    if re.search(r"total\s+items?|hsn/sac|handsets|product\s+title", normalized, re.I):
         igst_index = normalized.lower().find("igst")
         if igst_index >= 0:
             monetary_values = re.findall(
-                r"(?<![A-Za-z0-9])(-?\\d[\\d,]*\\.\\d{2})(?![A-Za-z0-9])",
+                r"(?<![A-Za-z0-9])(-?\d[\d,]*\.\d{2})(?![A-Za-z0-9])",
                 normalized[igst_index:],
             )
             if len(monetary_values) >= 5:
@@ -247,13 +247,13 @@ def extract_fields(text: str) -> dict[str, Any]:
                 if not total_amount:
                     total_amount = money_value(monetary_values[4])
         item_match = re.search(
-            r"HSN/SAC:\\s*\\d+\\s*\\n(.+?)\\n(?:Warranty:|\\d+\\s*\\[IMEI)",
+            r"HSN/SAC:\s*\d+\s*\n(.+?)\n(?:Warranty:|\d+\s*\\[IMEI)",
             normalized,
             re.I | re.S,
         )
         if item_match:
             product_description = clean(item_match.group(1))
-        qty_match = re.search(r"Total\\s+items?\\s*:\\s*(\\d+)", normalized, re.I)
+        qty_match = re.search(r"Total\s+items?\s*:\s*(\d+)", normalized, re.I)
         if qty_match:
             quantity = qty_match.group(1)
 
