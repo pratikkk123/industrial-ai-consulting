@@ -911,3 +911,208 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "page_count": text.count("--- PAGE "), "content_note": "OCR and AI extraction; verify against the source document.",
         "review_required": True,
     }
+
+
+# Google Drive shared-folder integration.
+# Configure GOOGLE_SERVICE_ACCOUNT_JSON, DRIVE_INPUT_FOLDER_ID and DRIVE_OUTPUT_FOLDER_ID
+# as Render environment variables. Share both folders with the service-account email.
+def _google_drive_service():
+    import json as _json
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    raw = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
+    if not raw:
+        raise RuntimeError("Google Drive is not configured: GOOGLE_SERVICE_ACCOUNT_JSON is missing.")
+    try:
+        info = _json.loads(raw)
+        credentials = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/drive"]
+        )
+    except Exception as exc:
+        raise RuntimeError("Google service-account JSON is invalid.") from exc
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+
+def _drive_folder_id(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Google Drive is not configured: {name} is missing.")
+    return value
+
+
+@app.get("/api/drive/status")
+def drive_status() -> dict[str, Any]:
+    try:
+        service = _google_drive_service()
+        input_id = _drive_folder_id("DRIVE_INPUT_FOLDER_ID")
+        output_id = _drive_folder_id("DRIVE_OUTPUT_FOLDER_ID")
+        input_folder = service.files().get(fileId=input_id, fields="id,name,mimeType", supportsAllDrives=True).execute()
+        output_folder = service.files().get(fileId=output_id, fields="id,name,mimeType", supportsAllDrives=True).execute()
+        return {"configured": True, "input_folder": input_folder, "output_folder": output_folder}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _invoice_workbook_bytes(records: list[dict[str, Any]], logs: list[dict[str, Any]]) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    invoice_columns = [
+        "Source_File", "Supplier_Name", "Supplier_GSTIN", "Invoice_Number", "Invoice_Date",
+        "Due_Date", "PO_Number", "Currency", "Subtotal", "Discount", "Taxable_Amount",
+        "CGST", "SGST", "IGST", "Other_Tax", "Total_Tax", "Invoice_Total",
+        "Payment_Terms", "Extraction_Status", "Validation_Status", "Confidence_Score",
+    ]
+    line_columns = [
+        "Source_File", "Invoice_Number", "Description", "HSN/SAC", "Quantity",
+        "Unit_Price", "Discount", "Taxable_Value", "Tax_Rate", "Tax_Amount", "Line_Total",
+    ]
+    wb = Workbook()
+    invoices = wb.active
+    invoices.title = "Invoices"
+    lines = wb.create_sheet("Line_Items")
+    log_sheet = wb.create_sheet("Processing_Log")
+    invoices.append(invoice_columns)
+    lines.append(line_columns)
+    log_sheet.append(["Source_File", "Drive_File_ID", "Status", "Validation_Status", "Errors_or_Warnings"])
+    for record in records:
+        fields = record["fields"]
+        line_items = record.get("line_items") or []
+        tax_parts = {"cgst": [], "sgst": [], "igst": [], "cess": []}
+        for item in line_items:
+            for key in tax_parts:
+                value = item.get(f"{key}_amount")
+                if value not in (None, ""):
+                    try: tax_parts[key].append(Decimal(str(value).replace(",", "")))
+                    except InvalidOperation: pass
+        def total(parts):
+            return str(sum(parts, Decimal("0.00")).quantize(Decimal("0.01"))) if parts else None
+        taxable = fields.get("subtotal")
+        invoices.append([
+            record["filename"], fields.get("supplier_name"), fields.get("supplier_gstin"),
+            fields.get("invoice_number"), fields.get("invoice_date"), fields.get("due_date"),
+            fields.get("po_number"), fields.get("currency") or "INR", taxable,
+            fields.get("discount_amount"), taxable, total(tax_parts["cgst"]),
+            total(tax_parts["sgst"]), total(tax_parts["igst"]), total(tax_parts["cess"]),
+            fields.get("tax_amount"), fields.get("total_amount"), fields.get("payment_terms"),
+            record.get("extraction_status"), record.get("validation_status"), None,
+        ])
+        for item in line_items:
+            lines.append([
+                record["filename"], fields.get("invoice_number"), item.get("description"),
+                item.get("hsn_sac"), item.get("quantity"), item.get("unit_price"),
+                item.get("discount_amount"), item.get("taxable_amount") or item.get("taxable_value"),
+                item.get("tax_rate") or item.get("igst_rate") or item.get("cgst_rate"),
+                item.get("tax_amount"), item.get("line_total"),
+            ])
+    for log in logs:
+        log_sheet.append([log.get("filename"), log.get("drive_file_id"), log.get("status"),
+                          log.get("validation_status"), log.get("message")])
+    for sheet in wb.worksheets:
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="17324D")
+        for column in sheet.columns:
+            width = min(max(max(len(str(cell.value or "")) for cell in column) + 2, 12), 34)
+            sheet.column_dimensions[get_column_letter(column[0].column)].width = width
+    output = BytesIO()
+    wb.save(output)
+    return output.getvalue()
+
+
+@app.post("/api/drive/process-batch")
+async def drive_process_batch() -> dict[str, Any]:
+    """Fetch up to 10 unprocessed invoices from the shared Drive input folder and save one XLSX."""
+    from starlette.datastructures import Headers
+    from starlette.datastructures import UploadFile as StarletteUploadFile
+    from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
+    import asyncio
+
+    try:
+        service = _google_drive_service()
+        input_folder = _drive_folder_id("DRIVE_INPUT_FOLDER_ID")
+        output_folder = _drive_folder_id("DRIVE_OUTPUT_FOLDER_ID")
+        response = service.files().list(
+            q=f"'{input_folder}' in parents and trashed = false",
+            pageSize=100, orderBy="createdTime",
+            fields="files(id,name,mimeType,size,appProperties)",
+            includeItemsFromAllDrives=True, supportsAllDrives=True,
+        ).execute()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Google Drive could not be accessed: {exc}") from exc
+
+    supported = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
+    candidates = [
+        item for item in response.get("files", [])
+        if item.get("mimeType") in supported
+        and (item.get("appProperties") or {}).get("arcloom_processed") != "true"
+    ][:10]
+    if not candidates:
+        return {"status": "empty", "message": "No unprocessed PDF or image files were found.", "processed": 0, "failed": 0}
+
+    records, logs, successful_ids = [], [], []
+    for item in candidates:
+        file_id, filename = item["id"], item["name"]
+        try:
+            request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+            buffer = BytesIO()
+            downloader = MediaIoBaseDownload(buffer, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            raw = buffer.getvalue()
+            if len(raw) > MAX_FILE_BYTES:
+                raise ValueError("File exceeds the 10 MB processing limit.")
+            upload = StarletteUploadFile(
+                filename=filename, file=BytesIO(raw),
+                headers=Headers({"content-type": item.get("mimeType", "application/octet-stream")}),
+            )
+            result = await extract_invoice(upload)
+            fields = result.get("fields") or {}
+            validation = result.get("validation") or {}
+            records.append({
+                "filename": filename, "fields": fields,
+                "line_items": (result.get("document_content") or {}).get("line_items") or [],
+                "extraction_status": "Completed" if result.get("ai_status") != "error" else "Completed with AI warning",
+                "validation_status": "Passed" if validation.get("is_valid") else "Review required",
+            })
+            logs.append({"filename": filename, "drive_file_id": file_id, "status": "Processed",
+                         "validation_status": "Passed" if validation.get("is_valid") else "Review required",
+                         "message": " ".join(validation.get("warnings") or [])})
+            successful_ids.append(file_id)
+        except Exception as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            logs.append({"filename": filename, "drive_file_id": file_id, "status": "Failed",
+                         "validation_status": "Not validated", "message": str(detail)[:500]})
+
+    workbook_bytes = _invoice_workbook_bytes(records, logs)
+    from datetime import datetime, timezone
+    report_name = "Arcloom_Invoice_Batch_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + ".xlsx"
+    try:
+        media = MediaIoBaseUpload(BytesIO(workbook_bytes),
+                                  mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                  resumable=False)
+        created = service.files().create(
+            body={"name": report_name, "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                  "parents": [output_folder]},
+            media_body=media, fields="id,name,webViewLink", supportsAllDrives=True,
+        ).execute()
+        # Mark only successfully extracted files after the report is safely written.
+        for file_id in successful_ids:
+            service.files().update(
+                fileId=file_id, body={"appProperties": {"arcloom_processed": "true"}},
+                fields="id,appProperties", supportsAllDrives=True,
+            ).execute()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Workbook creation/upload failed; source files were not archived: {exc}") from exc
+
+    return {
+        "status": "completed" if not logs or len(successful_ids) == len(candidates) else "completed_with_errors",
+        "processed": len(records), "failed": len(candidates) - len(records),
+        "report_name": created.get("name"), "report_url": created.get("webViewLink"),
+        "input_files_seen": len(candidates),
+        "message": "The Excel workbook was saved to the configured Drive output folder. Source files remain in the input folder and successful files are marked as processed.",
+    }
