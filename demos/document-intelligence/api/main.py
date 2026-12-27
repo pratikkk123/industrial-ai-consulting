@@ -98,33 +98,81 @@ def money_value(value: str | None) -> str | None:
 
 
 def extract_fields(text: str) -> dict[str, Any]:
-    return {
-        "supplier_name": first_match(text, [
-            r"(?:supplier|vendor|seller|from)\s*[:\-]\s*([^\n]+)",
-            r"^\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\.? Ltd\.?|Private Limited|Limited|LLP))\s*$",
-        ]),
-        "supplier_gstin": first_match(text, [r"GSTIN\s*[:\-]?\s*([0-9A-Z]{15})"]),
-        "invoice_number": first_match(text, [
-            r"(?:invoice\s*(?:no\.?|number|#)|bill\s*(?:no\.?|number))\s*[:\-]?\s*([A-Z0-9\-/]+)"
-        ]),
-        "invoice_date": first_match(text, [
-            r"(?:invoice\s*date|date)\s*[:\-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})"
-        ]),
-        "po_number": first_match(text, [
-            r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:\-]?\s*([A-Z0-9\-/]+)"
-        ]),
-        "subtotal": money_value(first_match(text, [
-            r"(?:sub\s*total|subtotal|taxable\s*value)\s*[:\-]?\s*(?:INR\s*)?[₹]?\s*([\d,]+\.\d{2}|[\d,]+)"
-        ])),
-        "tax_amount": money_value(first_match(text, [
-            r"(?:GST|IGST|CGST\s*\+\s*SGST|tax\s*amount|total\s*tax)\s*(?:\([^)]*\))?\s*[:\-]?\s*(?:INR\s*)?[₹]?\s*([\d,]+\.\d{2}|[\d,]+)"
-        ])),
-        "total_amount": money_value(first_match(text, [
-            r"(?:grand\s*total|invoice\s*total|total\s*amount|amount\s*due|net\s*payable|total)\s*[:\-]?\s*(?:INR\s*)?[₹]?\s*([\d,]+\.\d{2}|[\d,]+)"
-        ])),
-        "currency": "INR" if ("₹" in text or re.search(r"\bINR\b", text, re.I)) else None,
-    }
+    """Extract common invoice labels without allowing regexes to span unrelated lines."""
+    lines = [re.sub(r"[ \\t]+", " ", line).strip() for line in text.splitlines()]
+    normalized = "\\n".join(lines)
 
+    def line_value(patterns: list[str]) -> str | None:
+        for line in lines:
+            for pattern in patterns:
+                match = re.match(pattern, line, flags=re.IGNORECASE)
+                if match:
+                    value = clean(match.group(1))
+                    if value:
+                        return value
+        return None
+
+    def amount_value(patterns: list[str]) -> str | None:
+        value = line_value(patterns)
+        if not value:
+            return None
+        # Keep the first monetary token; ignore trailing currency words or notes.
+        match = re.search(r"(?<![A-Za-z0-9])(?:₹\\s*)?([0-9][0-9,]*(?:\\.\\d{1,2})?)", value)
+        return money_value(match.group(1)) if match else None
+
+    supplier = line_value([
+        r"(?:supplier|vendor|seller|billed\\s+by|sold\\s+by|from)(?:\\s+name)?\\s*[:：-]\\s*(.+)$",
+    ])
+    if not supplier:
+        supplier = first_match(normalized, [
+            r"^\\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\\.?\\s*Ltd\\.?|Private Limited|Limited|LLP))\\s*$",
+        ])
+
+    gstin = first_match(normalized, [
+        r"\\bGSTIN\\s*(?:No\\.?\\s*)?[:：-]?\\s*([0-9A-Z]{15})\\b",
+    ])
+    invoice_number = line_value([
+        r"(?:invoice\\s*(?:no\\.?|number|#)|bill\\s*(?:no\\.?|number|#))\\s*[:：-]?\\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:document\\s*(?:no\\.?|number))\\s*[:：-]?\\s*([A-Z0-9][A-Z0-9./_-]*)",
+    ])
+    invoice_date = line_value([
+        r"(?:invoice\\s*date|bill\\s*date|document\\s*date|date)\\s*[:：-]?\\s*(\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}|\\d{1,2}[- ]+[A-Za-z]{3,9}[- ,]+\\d{4})\\b",
+    ])
+    po_number = line_value([
+        r"(?:PO\\s*(?:no\\.?|number|#)|purchase\\s*order\\s*(?:no\\.?|number|#))\\s*[:：-]?\\s*([A-Z0-9][A-Z0-9./_-]*)",
+    ])
+    subtotal = amount_value([
+        r"(?:sub\\s*total|subtotal|taxable\\s*(?:value|amount))\\s*[:：-]?\\s*(.+)$",
+    ])
+    tax_amount = amount_value([
+        r"(?:total\\s+tax|tax\\s+amount|GST\\s+amount|IGST|CGST(?:\\s*\\+\\s*SGST)?|SGST)\\s*(?:\\([^)]*\\))?\\s*[:：-]?\\s*(.+)$",
+    ])
+    total_amount = amount_value([
+        r"(?:grand\\s*total|invoice\\s*total|total\\s*amount|net\\s*payable|amount\\s*due|balance\\s*due|total\\s*payable|payable\\s*amount)\\s*[:：-]?\\s*(.+)$",
+        r"^total\\s*[:：-]\\s*(.+)$",
+    ])
+
+    currency = None
+    if "₹" in text or re.search(r"\\bINR\\b", text, re.I):
+        currency = "INR"
+    elif re.search(r"\\bUSD\\b|\\$", text):
+        currency = "USD"
+    elif re.search(r"\\bEUR\\b|€", text):
+        currency = "EUR"
+    elif re.search(r"\\bGBP\\b|£", text):
+        currency = "GBP"
+
+    return {
+        "supplier_name": supplier,
+        "supplier_gstin": gstin,
+        "invoice_number": invoice_number,
+        "invoice_date": invoice_date,
+        "po_number": po_number,
+        "subtotal": subtotal,
+        "tax_amount": tax_amount,
+        "total_amount": total_amount,
+        "currency": currency,
+    }
 
 def validate(fields: dict[str, Any]) -> dict[str, Any]:
     missing = [key for key in REQUIRED_FIELDS if not fields.get(key)]
