@@ -34,7 +34,7 @@ app.add_middleware(
 MAX_FILE_BYTES = 10 * 1024 * 1024
 OCR_DPI_SCALE = 2.0
 MAX_LLM_TEXT_CHARS = 20000
-LLM_TIMEOUT_SECONDS = 30
+LLM_TIMEOUT_SECONDS = 60
 ALLOWED_CONTENT_TYPES = {"application/pdf", "application/octet-stream"}
 
 FIELD_KEYS = [
@@ -690,6 +690,17 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                         "subtotal", "tax_amount", "total_amount", "gross_amount", "discount_amount"
                     } else clean(str(value))
             ai_line_items = ai_result.get("line_items") or []
+            for item in ai_line_items:
+                item["taxable_value"] = item.get("taxable_amount")
+                tax_parts = [item.get("cgst_amount"), item.get("sgst_amount"), item.get("igst_amount"), item.get("cess_amount")]
+                parsed_tax = []
+                for tax_part in tax_parts:
+                    try:
+                        if tax_part is not None:
+                            parsed_tax.append(Decimal(str(tax_part).replace(",", "")))
+                    except InvalidOperation:
+                        pass
+                item["tax_amount"] = str(sum(parsed_tax).quantize(Decimal("0.01"))) if parsed_tax else None
             ai_details = ai_result.get("document_details") or []
             ai_notes = ai_result.get("extraction_notes") or []
             document_content["line_items"] = ai_line_items
