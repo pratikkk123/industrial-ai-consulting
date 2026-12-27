@@ -188,6 +188,10 @@ def extract_fields(text: str) -> dict[str, Any]:
                 if match:
                     invoice_date = match.group(1)
                     break
+                previous_date = re.search(r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b", lines[index - 1]) if index > 0 else None
+                if previous_date:
+                    invoice_date = previous_date.group(1)
+                    break
     po_number = line_value([
         r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
