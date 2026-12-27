@@ -1,6 +1,6 @@
 import unittest
 
-from main import extract_fields, validate
+from main import extract_fields, run_self_test, validate
 
 
 class InvoiceExtractionTests(unittest.TestCase):
