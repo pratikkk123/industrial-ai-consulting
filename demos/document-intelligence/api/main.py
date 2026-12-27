@@ -19,7 +19,7 @@ from PIL import Image
 app = FastAPI(
     title="Document Intelligence API",
     version="0.3.0",
-    description="Extract and validate supplier invoice fields from text-based and scanned PDF files, with an optional LLM fallback.",
+    description="Extract the complete readable content of uploaded PDFs and identify invoice fields, with optional LLM assistance.",
 )
 
 app.add_middleware(
@@ -31,7 +31,7 @@ app.add_middleware(
 )
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_OCR_PAGES = 10
+MAX_OCR_PAGES = 50
 OCR_DPI_SCALE = 2.0
 MAX_LLM_TEXT_CHARS = 20000
 LLM_TIMEOUT_SECONDS = 30
@@ -247,7 +247,7 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
                     ) from exc
             page_texts.append(page_text)
         document.close()
-        return "\n".join(page_texts).strip(), bool(ocr_pages), ocr_pages
+        return "\n\n".join(f"--- PAGE {i + 1} ---\n{page_text}" for i, page_text in enumerate(page_texts)).strip(), bool(ocr_pages), ocr_pages
     except HTTPException:
         raise
     except Exception as exc:
@@ -445,6 +445,9 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "fields": fields,
         "field_status": field_status,
         "validation": validation,
+        "extracted_text": text,
         "text_characters": len(text),
+        "page_count": len(fitz.open(stream=content, filetype="pdf")),
+        "content_note": "Complete readable text from the uploaded PDF. Scanned pages are OCR-based; verify against the original document.",
         "review_required": True,
     }
