@@ -117,8 +117,9 @@ def extract_fields(text: str) -> dict[str, Any]:
         if not value:
             return None
         # Keep the first monetary token; ignore trailing currency words or notes.
-        match = re.search(r"(?<![A-Za-z0-9])(?:₹\\s*)?([0-9][0-9,]*(?:\\.\\d{1,2})?)", value)
-        return money_value(match.group(1)) if match else None
+        matches = re.findall(r"(?<![A-Za-z0-9])(?:₹\\s*)?([0-9][0-9,]*(?:\\.\\d{1,2})?)", value)
+        # Tax lines may include a rate (e.g. 18%) before the actual tax amount.
+        return money_value(matches[-1]) if matches else None
 
     supplier = line_value([
         r"(?:supplier|vendor|seller|billed\\s+by|sold\\s+by|from)(?:\\s+name)?\\s*[:：-]\\s*(.+)$",
