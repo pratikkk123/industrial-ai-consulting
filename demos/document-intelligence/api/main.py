@@ -117,16 +117,16 @@ def classify_page(page: str) -> dict[str, Any]:
     """Classify a page using supplier-neutral invoice and document signals."""
     text = page.lower()
     signals = {
-        "invoice_title": bool(re.search(r"\\b(tax invoice|invoice|commercial invoice|vat invoice|gst invoice)\\b", text)),
-        "invoice_id": bool(re.search(r"\\b(invoice|bill|document)\\s*(no\\.?|number|#)\\b", text)),
-        "seller": bool(re.search(r"\\b(sold by|sold to|supplier|vendor|seller|billed by|from)\\b", text)),
-        "tax_id": bool(re.search(r"\\b(gstin|vat\\s*(no|number)|tax id|tin)\\b", text)),
-        "line_items": bool(re.search(r"\\b(description|item description|product|particulars|item name|qty|quantity|hsn|sac|sku)\\b", text)),
-        "taxable": bool(re.search(r"\\b(taxable value|taxable amount|net amount|sub.?total)\\b", text)),
-        "total": bool(re.search(r"\\b(grand total|invoice total|total payable|amount due|net payable|total amount)\\b", text)),
-        "service_fee": bool(re.search(r"\\b(handling fee|convenience fee|credit card fee|protection fee|protect promise)\\b", text)),
-        "transport": bool(re.search(r"\\b(bill of supply|goods carriage|transportation bill|consignment note|lorry receipt)\\b", text)),
-        "credit_note": bool(re.search(r"\\b(credit note|debit note)\\b", text)),
+        "invoice_title": bool(re.search(r"\b(tax invoice|invoice|commercial invoice|vat invoice|gst invoice)\b", text)),
+        "invoice_id": bool(re.search(r"\b(invoice|bill|document)\s*(no\.?|number|#)\b", text)),
+        "seller": bool(re.search(r"\b(sold by|sold to|supplier|vendor|seller|billed by|from)\b", text)),
+        "tax_id": bool(re.search(r"\b(gstin|vat\s*(no|number)|tax id|tin)\b", text)),
+        "line_items": bool(re.search(r"\b(description|item description|product|particulars|item name|qty|quantity|hsn|sac|sku)\b", text)),
+        "taxable": bool(re.search(r"\b(taxable value|taxable amount|net amount|sub.?total)\b", text)),
+        "total": bool(re.search(r"\b(grand total|invoice total|total payable|amount due|net payable|total amount)\b", text)),
+        "service_fee": bool(re.search(r"\b(handling fee|convenience fee|credit card fee|protection fee|protect promise)\b", text)),
+        "transport": bool(re.search(r"\b(bill of supply|goods carriage|transportation bill|consignment note|lorry receipt)\b", text)),
+        "credit_note": bool(re.search(r"\b(credit note|debit note)\b", text)),
     }
     score = (
         2 * signals["invoice_title"] + 2 * signals["invoice_id"]
