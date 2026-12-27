@@ -380,15 +380,15 @@ def protect_identifier_semantics(ai_fields: dict[str, Any], source_text: str, ru
     """Prevent AI from assigning booking/order/customer identifiers to invoice/PO/supplier fields."""
     result = dict(ai_fields)
     explicit_po = re.search(
-        r"(?im)^\\s*(?:PO\\s*(?:no\\.?|number|#)?|purchase\\s*order\\s*(?:no\\.?|number|#)?)\\s*[:：-]\\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?im)^\s*(?:PO\s*(?:no\.?|number|#)?|purchase\s*order\s*(?:no\.?|number|#)?)\s*[:：-]\s*([A-Z0-9][A-Z0-9./_-]*)",
         source_text,
     )
     booking = re.search(
-        r"(?im)^\\s*(?:booking\\s*(?:id|reference|no\\.?|number)|order\\s*(?:id|reference|no\\.?|number))\\s*[:：-]\\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?im)^\s*(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))\s*[:：-]\s*([A-Z0-9][A-Z0-9./_-]*)",
         source_text,
     )
     customer_gstin_match = re.search(
-        r"(?im)^\\s*(?:customer|buyer)\\s*(?:GSTIN|VAT\\s*(?:No\\.?|Number)?|Tax\\s*ID)\\s*[:：-]\\s*([A-Z0-9]{8,20})",
+        r"(?im)^\s*(?:customer|buyer)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)\s*[:：-]\s*([A-Z0-9]{8,20})",
         source_text,
     )
     if explicit_po:
