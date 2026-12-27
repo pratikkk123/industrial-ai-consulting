@@ -770,13 +770,28 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         text, ocr_used, ocr_pages = read_pdf_text(content)
         readable_pages = [page for page in split_pages(text) if len(page.strip()) >= 20 and not page.strip().startswith("[OCR_FAILED_PAGE_")]
         if not readable_pages:
-            raise HTTPException(status_code=422, detail="No readable text was found. The PDF may be image-heavy, password-protected, or too complex for OCR. Try a clearer scan or upload the invoice page as an image.")
-        selected_text, selected_page, page_scores = select_primary_invoice(text)
-        fields = extract_fields(selected_text)
-        document_content = extract_document_content(content, text)
-        document_content["primary_invoice_page"] = selected_page
-        document_content["page_classification"] = page_scores
-        document_content["primary_invoice_text"] = selected_text
+            # OCR is only a helper. Do not reject a visually readable scan:
+            # pass the rendered page to the configured multimodal model instead.
+            with fitz.open(stream=content, filetype="pdf") as pdf:
+                page_count = len(pdf)
+            selected_page = 1
+            selected_text = ""
+            page_scores = [{"page": 1, "score": 0, "classification": "image_only", "signals": {}}]
+            fields = {key: None for key in FIELD_KEYS}
+            document_content = extract_document_content(content, text)
+            document_content["primary_invoice_page"] = selected_page
+            document_content["page_classification"] = page_scores
+            document_content["primary_invoice_text"] = ""
+            document_content["ocr_warning"] = "OCR did not produce usable text; multimodal AI will inspect the rendered page image."
+            document_content["page_count"] = page_count
+            text = f"--- PAGE 1 ---\\n[Image-only page {selected_page}; rely on the attached rendered page image for extraction.]"
+        else:
+            selected_text, selected_page, page_scores = select_primary_invoice(text)
+            fields = extract_fields(selected_text)
+            document_content = extract_document_content(content, text)
+            document_content["primary_invoice_page"] = selected_page
+            document_content["page_classification"] = page_scores
+            document_content["primary_invoice_text"] = selected_text
         page_image = render_invoice_page(content, selected_page)
     else:
         if not (content.startswith(b"\xff\xd8\xff") or content.startswith(b"\x89PNG\r\n\x1a\n") or content.startswith(b"RIFF") and content[8:12] == b"WEBP"):
