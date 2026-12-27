@@ -178,14 +178,14 @@ def extract_fields(text: str) -> dict[str, Any]:
     ])
     if not supplier:
         supplier = first_match(normalized, [
-            r"^\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\.?\s*Ltd\.?|Private Limited|Limited|LLP))\s*$",
+            r"^\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\.?\s*Ltd\.?|Private Limited|Limited|Ltd\.?|LLP|LLC|Inc\.?|Corporation|Corp\.?|GmbH|PLC))\s*$",
         ])
 
     gstin = first_match(normalized, [
         r"\b(?:GSTIN|VAT\s*(?:No\.?|Number)?|TIN|Tax\s*ID)\s*[:：-]?\s*([0-9A-Z-]{8,20})\b",
     ])
     invoice_number = line_value([
-        r"(?:(?:commercial|tax|sales)\s+)?(?:invoice|bill)\s*(?:no\.?|number|#)\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:(?:commercial|tax|sales)\s+)?(?:invoice|bill)\s*(?:no\.?|number|#|ref(?:erence)?)\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
         r"(?:document\s*(?:no\.?|number))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
     invoice_date = line_value([
@@ -206,12 +206,12 @@ def extract_fields(text: str) -> dict[str, Any]:
         r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
     subtotal = amount_value([
-        r"(?:sub\s*total|subtotal|taxable\s*(?:value|amount))\s*[:：-]?\s*(.+)$",
+        r"(?:sub\s*total|subtotal|taxable\s*(?:value|amount)|net\s*amount|total\s+before\s+tax|amount\s+before\s+tax)\s*[:：-]?\s*(.+)$",
     ])
     # Prefer an explicit aggregate tax line. Otherwise add the individual
     # GST components (CGST + SGST, or IGST) instead of returning only one line.
     tax_amount = amount_value([
-        r"(?:total\s+tax|tax\s+amount|GST\s+amount|VAT\s+amount)\s*[:：-]?\s*(.+)$",
+        r"(?:total\s+tax|tax\s+amount|GST\s+amount|VAT\s+amount|sales\s+tax)\s*[:：-]?\s*(.+)$",
     ])
     if tax_amount is None:
         component_values = []
@@ -234,7 +234,7 @@ def extract_fields(text: str) -> dict[str, Any]:
         if component_values:
             tax_amount = money_value(str(sum(component_values, Decimal("0.00"))))
     total_amount = amount_value([
-        r"(?:grand\s*total|invoice\s*total|total\s*amount|net\s*payable|amount\s*due|balance\s*due|total\s*payable|payable\s*amount)\s*[:：-]?\s*(.+)$",
+        r"(?:grand\s*total|invoice\s*total|total\s*amount|net\s*payable|amount\s*due|balance\s*due|total\s*payable|payable\s*amount|total\s*due|amount\s*payable|invoice\s*value|total\s*incl(?:usive)?\s*tax)\s*[:：-]?\s*(.+)$",
         r"^total\s*[:：-]\s*(.+)$",
     ])
     if not total_amount:
