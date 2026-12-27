@@ -111,6 +111,8 @@ Grand Total
                 self.assertEqual(fields["supplier_name"], supplier)
                 self.assertEqual(fields["invoice_number"], invoice_no)
                 self.assertEqual(fields["total_amount"], total)
+                self.assertTrue(fields["supplier_gstin"])
+                self.assertTrue(fields["tax_amount"])
 
     def test_page_classifier_penalizes_transport_and_fee_documents(self):
         goods = classify_page("Tax Invoice\\nSold By: ACME\\nGSTIN: 27ABCDE1234F1Z5\\nItem Description Qty HSN\\nTaxable Value\\nGrand Total")
