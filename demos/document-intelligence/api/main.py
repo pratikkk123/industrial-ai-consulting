@@ -386,9 +386,9 @@ def protect_identifier_semantics(ai_fields: dict[str, Any], source_text: str, ru
     result = dict(ai_fields)
     def has_label(pattern: str) -> bool:
         return bool(re.search(pattern, source_text, re.I | re.M))
-    po_label = has_label(r"^\\s*(?:PO\\s*(?:no\\.?|number|#)?|purchase\\s*order\\s*(?:no\\.?|number|#)?)\\s*[:：-]")
-    booking_label = has_label(r"^\\s*(?:booking\\s*(?:id|reference|no\\.?|number)|order\\s*(?:id|reference|no\\.?|number))\\s*[:：-]")
-    customer_gstin_label = has_label(r"^\\s*(?:customer|buyer)\\s*(?:GSTIN|VAT\\s*(?:No\\.?|Number)?|Tax\\s*ID)\\s*[:：-]")
+    po_label = has_label(r"^\s*(?:PO\s*(?:no\.?|number|#)?|purchase\s*order\s*(?:no\.?|number|#)?)\s*[:：-]")
+    booking_label = has_label(r"^\s*(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))\s*[:：-]")
+    customer_gstin_label = has_label(r"^\s*(?:customer|buyer)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)\s*[:：-]")
     if not po_label:
         result["po_number"] = None
     elif not result.get("po_number"):
