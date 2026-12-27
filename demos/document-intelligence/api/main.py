@@ -738,6 +738,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
     ai_error = None
     ai_notes: list[str] = []
     ai_line_items: list[dict[str, Any]] = []
+    ai_extracted_keys: set[str] = set()
     ai_details: list[dict[str, Any]] = []
 
     # AI is the primary semantic extractor. Rules remain a fallback and cross-check.
@@ -751,6 +752,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             for key in FIELD_KEYS:
                 value = ai_result.get(key)
                 if value is not None and str(value).strip():
+                    ai_extracted_keys.add(key)
                     fields[key] = money_value(str(value)) if key in {
                         "subtotal", "tax_amount", "total_amount", "gross_amount", "discount_amount"
                     } else clean(str(value))
@@ -787,28 +789,55 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                     document_content.setdefault("key_value_pairs", []).append(item)
                     existing.add(signature)
             if ai_line_items:
-                first_item = ai_line_items[0]
-                for target, source in (
-                    ("product_description", "description"), ("hsn_sac", "hsn_sac"),
-                    ("quantity", "quantity"), ("gross_amount", "gross_amount"),
-                    ("discount_amount", "discount_amount"),
-                ):
-                    if first_item.get(source) is not None:
-                        fields[target] = clean(str(first_item[source]))
-                if first_item.get("taxable_amount") is not None:
-                    fields["subtotal"] = money_value(str(first_item["taxable_amount"]))
-                tax_values = [first_item.get(k) for k in ("cgst_amount", "sgst_amount", "igst_amount", "cess_amount")]
-                tax_numbers = []
-                for value in tax_values:
+                for item in ai_line_items:
                     try:
-                        if value is not None:
-                            tax_numbers.append(Decimal(str(value).replace(",", "")))
-                    except InvalidOperation:
-                        pass
-                if tax_numbers:
-                    fields["tax_amount"] = str(sum(tax_numbers).quantize(Decimal("0.01")))
-                if first_item.get("line_total") is not None and not fields.get("total_amount"):
-                    fields["total_amount"] = money_value(str(first_item["line_total"]))
+                        source_page = int(item.get("source_page") or selected_page)
+                    except (TypeError, ValueError):
+                        source_page = selected_page
+                    item["source_page"] = source_page if 1 <= source_page <= len(split_pages(text)) else selected_page
+                descriptions = [clean(str(item.get("description"))) for item in ai_line_items if item.get("description")]
+                if descriptions:
+                    fields["product_description"] = " | ".join(descriptions)
+                    ai_extracted_keys.add("product_description")
+                for target, source in (("hsn_sac", "hsn_sac"), ("quantity", "quantity")):
+                    values = [clean(str(item.get(source))) for item in ai_line_items if item.get(source) is not None]
+                    if values and not fields.get(target):
+                        fields[target] = ", ".join(values)
+                        ai_extracted_keys.add(target)
+                def sum_line_amount(key: str) -> str | None:
+                    values = []
+                    for item in ai_line_items:
+                        try:
+                            if item.get(key) not in (None, ""):
+                                values.append(Decimal(str(item[key]).replace(",", "")))
+                        except InvalidOperation:
+                            continue
+                    return str(sum(values, Decimal("0.00")).quantize(Decimal("0.01"))) if values else None
+                if len(ai_line_items) == 1:
+                    for target, source in (("gross_amount", "gross_amount"), ("discount_amount", "discount_amount")):
+                        if ai_line_items[0].get(source) is not None:
+                            fields[target] = money_value(str(ai_line_items[0][source]))
+                            ai_extracted_keys.add(target)
+                for target, source in (("subtotal", "taxable_amount"),):
+                    aggregate = sum_line_amount(source)
+                    if aggregate is not None and not fields.get(target):
+                        fields[target] = aggregate
+                        ai_extracted_keys.add(target)
+                tax_keys = ("cgst_amount", "sgst_amount", "igst_amount", "cess_amount")
+                tax_values = []
+                for item in ai_line_items:
+                    for key in tax_keys:
+                        try:
+                            if item.get(key) not in (None, ""):
+                                tax_values.append(Decimal(str(item[key]).replace(",", "")))
+                        except InvalidOperation:
+                            continue
+                if tax_values and not fields.get("tax_amount"):
+                    fields["tax_amount"] = str(sum(tax_values, Decimal("0.00")).quantize(Decimal("0.01")))
+                    ai_extracted_keys.add("tax_amount")
+                if len(ai_line_items) == 1 and not fields.get("total_amount") and ai_line_items[0].get("line_total") is not None:
+                    fields["total_amount"] = money_value(str(ai_line_items[0]["line_total"]))
+                    ai_extracted_keys.add("total_amount")
         except (RuntimeError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
             ai_status = "error"
             ai_error = str(exc)
@@ -821,7 +850,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         validation["is_valid"] = False
 
     field_status = {
-        key: ("AI extracted" if ai_used and fields[key] else ("Rule/OCR extracted" if fields[key] else "Not found"))
+        key: ("AI extracted" if key in ai_extracted_keys and fields[key] else ("Rule/OCR extracted" if fields[key] else "Not found"))
         for key in FIELD_KEYS
     }
     return {
@@ -843,6 +872,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "llm_model": ai_model if ai_used else None,
         "llm_error": ai_error,
         "ai_line_items_count": len(ai_line_items),
+        "ai_fields_extracted": sorted(ai_extracted_keys),
         "fields": fields,
         "field_status": field_status,
         "selected_invoice_page": selected_page,
