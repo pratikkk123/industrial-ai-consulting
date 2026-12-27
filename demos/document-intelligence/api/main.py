@@ -145,9 +145,31 @@ def extract_fields(text: str) -> dict[str, Any]:
     subtotal = amount_value([
         r"(?:sub\s*total|subtotal|taxable\s*(?:value|amount))\s*[:：-]?\s*(.+)$",
     ])
+    # Prefer an explicit aggregate tax line. Otherwise add the individual
+    # GST components (CGST + SGST, or IGST) instead of returning only one line.
     tax_amount = amount_value([
-        r"(?:total\s+tax|tax\s+amount|GST\s+amount|IGST|CGST(?:\s*\+\s*SGST)?|SGST)\s*(?:\([^)]*\))?\s*[:：-]?\s*(.+)$",
+        r"(?:total\s+tax|tax\s+amount|GST\s+amount)\s*[:：-]?\s*(.+)$",
     ])
+    if tax_amount is None:
+        component_values = []
+        for line in lines:
+            match = re.match(
+                r"(?:IGST|CGST|SGST)(?:\s*@?\s*\d+(?:\.\d+)?\s*%)?\s*[:：-]?\s*(.+)$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if match:
+                amounts = re.findall(
+                    r"(?<![A-Za-z0-9])(?:₹\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)",
+                    match.group(1),
+                )
+                if amounts:
+                    try:
+                        component_values.append(Decimal(amounts[-1].replace(",", "")))
+                    except InvalidOperation:
+                        pass
+        if component_values:
+            tax_amount = money_value(str(sum(component_values, Decimal("0.00"))))
     total_amount = amount_value([
         r"(?:grand\s*total|invoice\s*total|total\s*amount|net\s*payable|amount\s*due|balance\s*due|total\s*payable|payable\s*amount)\s*[:：-]?\s*(.+)$",
         r"^total\s*[:：-]\s*(.+)$",
