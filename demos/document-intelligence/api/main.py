@@ -219,13 +219,25 @@ def extract_fields(text: str) -> dict[str, Any]:
         return None
 
     def amount_value(patterns: list[str]) -> str | None:
-        value = line_value(patterns)
-        if not value:
-            return None
-        # Keep the first monetary token; ignore trailing currency words or notes.
-        matches = re.findall(r"(?<![A-Za-z0-9])(?:₹\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)", value)
-        # Tax lines may include a rate (e.g. 18%) before the actual tax amount.
-        return money_value(matches[-1]) if matches else None
+        # Continue past matching headings with no amount (e.g. "Total Amount before Tax:")
+        # so a later "Total Amount after Tax:" is not shadowed by the earlier label.
+        for index, line in enumerate(lines):
+            for pattern in patterns:
+                match = re.match(pattern, line, flags=re.IGNORECASE)
+                if not match:
+                    continue
+                value = clean(match.group(1))
+                if not value:
+                    for following in lines[index + 1:index + 4]:
+                        if following and not re.match(r"^[A-Za-z][A-Za-z /()&.-]{1,45}\s*[:：]?$", following):
+                            value = following
+                            break
+                if not value:
+                    continue
+                matches = re.findall(r"(?<![A-Za-z0-9])(?:₹\s*)?(-?[0-9][0-9,]*(?:\.\d{1,2})?)", value)
+                if matches:
+                    return money_value(matches[-1])
+        return None
 
     supplier = line_value([
         r"(?:supplier|vendor|seller|billed\s+by|sold\s+by|from)(?:\s+name)?\s*[:：-]\s*(.+)$",
@@ -610,7 +622,7 @@ def api_self_test() -> dict[str, Any]:
     return run_self_test()
 
 
-def extract_with_llm(text: str, page_image: bytes | None = None) -> dict[str, Any]:
+def extract_with_llm(text: str, page_image: bytes | None = None, selected_page: int | None = None) -> dict[str, Any]:
     """Primary multimodal extraction using invoice text plus the rendered invoice page."""
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
@@ -635,7 +647,7 @@ def extract_with_llm(text: str, page_image: bytes | None = None) -> dict[str, An
     )
     user_content = [{
         "type": "input_text",
-        "text": "Extract this supplier document. Page text follows:\n\n" + text[:MAX_LLM_TEXT_CHARS],
+        "text": f"Extract this supplier document. The primary invoice candidate is page {selected_page or 'not identified'}. Use that page for supplier, invoice identifiers, totals and invoice line items. Use other pages only for clearly labelled supporting details such as payment references; never merge their invoice totals or identifiers. Page text follows:\n\n" + text[:MAX_LLM_TEXT_CHARS],
     }]
     if page_image:
         encoded = base64.b64encode(page_image).decode("ascii")
@@ -745,7 +757,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
     if os.getenv("OPENAI_API_KEY"):
         try:
             page_image = render_invoice_page(content, selected_page)
-            ai_result = extract_with_llm(text, page_image)
+            ai_result = extract_with_llm(text, page_image, selected_page)
             ai_used = True
             ai_status = "success"
             ai_result = protect_identifier_semantics(ai_result, selected_text, fields)
