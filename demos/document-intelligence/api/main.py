@@ -41,6 +41,7 @@ FIELD_KEYS = [
     "supplier_name", "supplier_gstin", "invoice_number", "invoice_date",
     "po_number", "subtotal", "tax_amount", "total_amount", "currency", "hsn_sac",
     "gross_amount", "discount_amount", "product_description", "quantity",
+    "booking_reference", "customer_name", "customer_gstin", "customer_email",
 ]
 REQUIRED_FIELDS = ["supplier_name", "invoice_number", "invoice_date", "total_amount"]
 
@@ -229,8 +230,28 @@ def extract_fields(text: str) -> dict[str, Any]:
             r"^\s*([A-Z][A-Za-z0-9&.,()' -]{3,}(?:Pvt\.?\s*Ltd\.?|Private Limited|Limited|Ltd\.?|LLP|LLC|Inc\.?|Corporation|Corp\.?|GmbH|PLC))\s*$",
         ])
 
+    # Prefer a tax identifier explicitly associated with the seller. A buyer/customer
+    # GSTIN must never be mistaken for the supplier's registration number.
     gstin = first_match(normalized, [
-        r"\b(?:GSTIN|VAT\s*(?:No\.?|Number)?|TIN|Tax\s*ID)\s*[:：-]?\s*([0-9A-Z-]{8,20})\b",
+        r"(?:invoice\s+issued\s+by|supplier|vendor|seller|sold\s+by|billed\s+by)[^\n]{0,220}?\b(?:GSTIN|VAT\s*(?:No\.?|Number)?|TIN|Tax\s*ID)\s*[:：-]?\s*([0-9A-Z-]{8,20})\b",
+    ])
+    if not gstin:
+        for gst_line in lines:
+            if re.search(r"\b(?:GSTIN|VAT\s*(?:No\.?|Number)?|TIN|Tax\s*ID)\b", gst_line, re.I) and not re.search(r"\bcustomer\b|\bbuyer\b", gst_line, re.I):
+                gstin = first_match(gst_line, [
+                    r"\b(?:GSTIN|VAT\s*(?:No\.?|Number)?|TIN|Tax\s*ID)\s*[:：-]?\s*([0-9A-Z-]{8,20})\b",
+                ])
+                if gstin:
+                    break
+    customer_gstin = line_value([
+        r"(?:customer|buyer|bill\s+to)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)\s*[:：-]?\s*(.+)$",
+    ])
+    if customer_gstin in {"-", "—", "N/A", "NA"}:
+        customer_gstin = None
+    customer_name = line_value([r"(?:customer|buyer)\s+name\s*[:：-]\s*(.+)$"])
+    customer_email = line_value([r"(?:customer|buyer)\s+email\s*[:：-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})"])
+    booking_reference = line_value([
+        r"(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
     ])
     invoice_number = line_value([
         r"(?:(?:commercial|tax|sales)\s+)?(?:invoice|bill)\s*(?:no\.?|number|#|ref(?:erence)?)\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
@@ -339,6 +360,10 @@ def extract_fields(text: str) -> dict[str, Any]:
         "invoice_number": invoice_number,
         "invoice_date": invoice_date,
         "po_number": po_number,
+        "booking_reference": booking_reference,
+        "customer_name": customer_name,
+        "customer_gstin": customer_gstin,
+        "customer_email": customer_email,
         "subtotal": subtotal,
         "tax_amount": tax_amount,
         "total_amount": total_amount,
@@ -349,6 +374,44 @@ def extract_fields(text: str) -> dict[str, Any]:
         "quantity": quantity,
         "hsn_sac": hsn_sac,
     }
+
+
+def protect_identifier_semantics(ai_fields: dict[str, Any], source_text: str, rule_fields: dict[str, Any]) -> dict[str, Any]:
+    """Prevent AI from assigning booking/order/customer identifiers to invoice/PO/supplier fields."""
+    result = dict(ai_fields)
+    explicit_po = re.search(
+        r"(?im)^\\s*(?:PO\\s*(?:no\\.?|number|#)?|purchase\\s*order\\s*(?:no\\.?|number|#)?)\\s*[:：-]\\s*([A-Z0-9][A-Z0-9./_-]*)",
+        source_text,
+    )
+    booking = re.search(
+        r"(?im)^\\s*(?:booking\\s*(?:id|reference|no\\.?|number)|order\\s*(?:id|reference|no\\.?|number))\\s*[:：-]\\s*([A-Z0-9][A-Z0-9./_-]*)",
+        source_text,
+    )
+    customer_gstin_match = re.search(
+        r"(?im)^\\s*(?:customer|buyer)\\s*(?:GSTIN|VAT\\s*(?:No\\.?|Number)?|Tax\\s*ID)\\s*[:：-]\\s*([A-Z0-9]{8,20})",
+        source_text,
+    )
+    if explicit_po:
+        result["po_number"] = explicit_po.group(1)
+    else:
+        result["po_number"] = rule_fields.get("po_number")
+    if booking:
+        result["booking_reference"] = booking.group(1)
+    else:
+        result["booking_reference"] = rule_fields.get("booking_reference")
+    if customer_gstin_match:
+        result["customer_gstin"] = customer_gstin_match.group(1)
+    else:
+        result["customer_gstin"] = rule_fields.get("customer_gstin")
+    # Keep the seller's tax registration from a seller-associated text label where available.
+    if rule_fields.get("supplier_gstin"):
+        result["supplier_gstin"] = rule_fields["supplier_gstin"]
+    # An invoice number cannot be the same identifier as an explicitly labelled booking/order ID.
+    invoice_candidate = clean(str(result.get("invoice_number") or ""))
+    booking_candidate = clean(str(result.get("booking_reference") or ""))
+    if invoice_candidate and booking_candidate and invoice_candidate.casefold() == booking_candidate.casefold():
+        result["invoice_number"] = rule_fields.get("invoice_number")
+    return result
 
 def validate(fields: dict[str, Any]) -> dict[str, Any]:
     missing = [key for key in REQUIRED_FIELDS if not fields.get(key)]
@@ -684,6 +747,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             ai_result = extract_with_llm(text, page_image)
             ai_used = True
             ai_status = "success"
+            ai_result = protect_identifier_semantics(ai_result, selected_text, fields)
             for key in FIELD_KEYS:
                 value = ai_result.get(key)
                 if value is not None and str(value).strip():
@@ -708,6 +772,10 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             document_content["ai_document_type"] = ai_result.get("document_type")
             document_content["payment_reference"] = ai_result.get("payment_reference")
             document_content["payment_amount"] = ai_result.get("payment_amount")
+            document_content["customer_name"] = fields.get("customer_name")
+            document_content["customer_gstin"] = fields.get("customer_gstin")
+            document_content["customer_email"] = fields.get("customer_email")
+            document_content["booking_reference"] = fields.get("booking_reference")
             document_content["extraction_notes"] = ai_notes
             existing = {
                 (str(x.get("page")), normalize_label(str(x.get("label", ""))), str(x.get("value", "")).strip())
