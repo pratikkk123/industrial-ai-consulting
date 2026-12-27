@@ -32,7 +32,7 @@ app.add_middleware(
 )
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
-OCR_DPI_SCALE = 2.0
+OCR_DPI_SCALE = 1.5
 MAX_LLM_TEXT_CHARS = 20000
 LLM_TIMEOUT_SECONDS = 60
 ALLOWED_CONTENT_TYPES = {"application/pdf", "application/octet-stream", "image/jpeg", "image/png", "image/webp"}
@@ -482,19 +482,27 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
         for index, page in enumerate(document):
             page_text = page.get_text("text").strip()
             if len(page_text) < 20:
+                # First pass at moderate resolution for predictable OCR cost.
                 pixmap = page.get_pixmap(matrix=fitz.Matrix(OCR_DPI_SCALE, OCR_DPI_SCALE), alpha=False)
-                image = Image.open(BytesIO(pixmap.tobytes("png")))
+                image = Image.open(BytesIO(pixmap.tobytes("png"))).convert("L")
                 try:
                     page_text = pytesseract.image_to_string(
-                        image, lang="eng", config="--psm 6", timeout=20
+                        image, lang="eng", config="--psm 6", timeout=30
                     ).strip()
-                    if page_text:
-                        ocr_pages.append(index + 1)
-                except RuntimeError as exc:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"OCR timed out on page {index + 1}. Try a smaller or clearer PDF.",
-                    ) from exc
+                except RuntimeError:
+                    # Retry once with a smaller image and sparse-text layout mode.
+                    retry_pixmap = page.get_pixmap(matrix=fitz.Matrix(1.0, 1.0), alpha=False)
+                    retry_image = Image.open(BytesIO(retry_pixmap.tobytes("png"))).convert("L")
+                    retry_image.thumbnail((1800, 1800))
+                    try:
+                        page_text = pytesseract.image_to_string(
+                            retry_image, lang="eng", config="--psm 11", timeout=20
+                        ).strip()
+                    except RuntimeError:
+                        # One complex page must not discard text already read from other pages.
+                        page_text = f"[OCR_FAILED_PAGE_{index + 1}: page exceeded OCR time limits]"
+                if page_text and not page_text.startswith("[OCR_FAILED_PAGE_"):
+                    ocr_pages.append(index + 1)
             page_texts.append(page_text)
         document.close()
         return "\n\n".join(f"--- PAGE {i + 1} ---\n{page_text}" for i, page_text in enumerate(page_texts)).strip(), bool(ocr_pages), ocr_pages
@@ -760,8 +768,9 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         if not content.startswith(b"%PDF"):
             raise HTTPException(status_code=415, detail="The uploaded file does not appear to be a valid PDF.")
         text, ocr_used, ocr_pages = read_pdf_text(content)
-        if len(text) < 20:
-            raise HTTPException(status_code=422, detail="No readable text was found, even after OCR. Check scan quality, orientation and language.")
+        readable_pages = [page for page in split_pages(text) if len(page.strip()) >= 20 and not page.strip().startswith("[OCR_FAILED_PAGE_")]
+        if not readable_pages:
+            raise HTTPException(status_code=422, detail="No readable text was found. The PDF may be image-heavy, password-protected, or too complex for OCR. Try a clearer scan or upload the invoice page as an image.")
         selected_text, selected_page, page_scores = select_primary_invoice(text)
         fields = extract_fields(selected_text)
         document_content = extract_document_content(content, text)
@@ -877,7 +886,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "extraction_mode": "Multimodal AI + OCR + Python validation" if ai_used and ocr_used else
                            "Multimodal AI + PDF text + Python validation" if ai_used else
                            "Rules/OCR fallback (AI unavailable)" if ocr_used else "Rules/PDF text fallback (AI unavailable)",
-        "ocr_used": ocr_used, "ocr_pages": ocr_pages, "ai_used": ai_used, "ai_status": ai_status,
+        "ocr_used": ocr_used, "ocr_pages": ocr_pages, "ocr_failed_pages": [int(x) for x in re.findall(r"\[OCR_FAILED_PAGE_(\d+):", text)], "ai_used": ai_used, "ai_status": ai_status,
         "ai_model": ai_model if ai_used else None, "ai_error": ai_error, "llm_used": ai_used,
         "llm_status": ai_status, "llm_model": ai_model if ai_used else None, "llm_error": ai_error,
         "ai_line_items_count": len(ai_line_items), "ai_fields_extracted": sorted(ai_extracted_keys),
