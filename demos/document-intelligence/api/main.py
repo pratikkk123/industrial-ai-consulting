@@ -668,30 +668,73 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             "line_total": fields.get("total_amount"),
             "source_page": selected_page,
         }]
-    llm_used = False
-    llm_status = "not_needed"
-    llm_model = None
-    llm_error = None
-    llm_added_fields: set[str] = set()
+    ai_used = False
+    ai_status = "not_configured"
+    ai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    ai_error = None
+    ai_notes: list[str] = []
+    ai_line_items: list[dict[str, Any]] = []
+    ai_details: list[dict[str, Any]] = []
 
-    # Call the LLM only when one or more required fields were not found by deterministic rules.
-    if any(not fields.get(key) for key in REQUIRED_FIELDS):
-        if os.getenv("OPENAI_API_KEY"):
-            llm_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            try:
-                llm_fields = extract_with_llm(selected_text)
-                for key in FIELD_KEYS:
-                    if not fields.get(key) and llm_fields.get(key):
-                        fields[key] = money_value(llm_fields[key]) if key in {"subtotal", "tax_amount", "total_amount"} else llm_fields[key]
-                        llm_added_fields.add(key)
-                llm_used = bool(llm_added_fields)
-                llm_status = "used" if llm_used else "no_fields_found"
-            except (RuntimeError, ValueError, KeyError, TypeError) as exc:
-                llm_status = "error"
-                llm_error = str(exc)
-        else:
-            llm_status = "not_configured"
-
+    # AI is the primary semantic extractor. Rules remain a fallback and cross-check.
+    if os.getenv("OPENAI_API_KEY"):
+        try:
+            page_image = render_invoice_page(content, selected_page)
+            ai_result = extract_with_llm(text, page_image)
+            ai_used = True
+            ai_status = "success"
+            for key in FIELD_KEYS:
+                value = ai_result.get(key)
+                if value is not None and str(value).strip():
+                    fields[key] = money_value(str(value)) if key in {
+                        "subtotal", "tax_amount", "total_amount", "gross_amount", "discount_amount"
+                    } else clean(str(value))
+            ai_line_items = ai_result.get("line_items") or []
+            ai_details = ai_result.get("document_details") or []
+            ai_notes = ai_result.get("extraction_notes") or []
+            document_content["line_items"] = ai_line_items
+            document_content["ai_document_type"] = ai_result.get("document_type")
+            document_content["payment_reference"] = ai_result.get("payment_reference")
+            document_content["payment_amount"] = ai_result.get("payment_amount")
+            document_content["extraction_notes"] = ai_notes
+            existing = {
+                (str(x.get("page")), normalize_label(str(x.get("label", ""))), str(x.get("value", "")).strip())
+                for x in document_content.get("key_value_pairs", [])
+            }
+            for item in ai_details:
+                signature = (str(item.get("page")), normalize_label(str(item.get("label", ""))), str(item.get("value", "")).strip())
+                if signature not in existing:
+                    document_content.setdefault("key_value_pairs", []).append(item)
+                    existing.add(signature)
+            if ai_line_items:
+                first_item = ai_line_items[0]
+                for target, source in (
+                    ("product_description", "description"), ("hsn_sac", "hsn_sac"),
+                    ("quantity", "quantity"), ("gross_amount", "gross_amount"),
+                    ("discount_amount", "discount_amount"),
+                ):
+                    if first_item.get(source) is not None:
+                        fields[target] = clean(str(first_item[source]))
+                if first_item.get("taxable_amount") is not None:
+                    fields["subtotal"] = money_value(str(first_item["taxable_amount"]))
+                tax_values = [first_item.get(k) for k in ("cgst_amount", "sgst_amount", "igst_amount", "cess_amount")]
+                tax_numbers = []
+                for value in tax_values:
+                    try:
+                        if value is not None:
+                            tax_numbers.append(Decimal(str(value).replace(",", "")))
+                    except InvalidOperation:
+                        pass
+                if tax_numbers:
+                    fields["tax_amount"] = str(sum(tax_numbers).quantize(Decimal("0.01")))
+                if first_item.get("line_total") is not None and not fields.get("total_amount"):
+                    fields["total_amount"] = money_value(str(first_item["line_total"]))
+        except (RuntimeError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+            ai_status = "error"
+            ai_error = str(exc)
+    else:
+        ai_status = "not_configured"
+        ai_error = "Set OPENAI_API_KEY in the Render service environment to enable primary AI extraction."
     validation = validate(fields)
     if llm_used:
         validation["warnings"].append("Some values may have been suggested by an LLM. Verify every field against the source invoice.")
