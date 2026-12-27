@@ -204,13 +204,18 @@ def extract_fields(text: str) -> dict[str, Any]:
     normalized = "\n".join(lines)
 
     def line_value(patterns: list[str]) -> str | None:
-        for line in lines:
+        for index, line in enumerate(lines):
             for pattern in patterns:
                 match = re.match(pattern, line, flags=re.IGNORECASE)
                 if match:
                     value = clean(match.group(1))
                     if value:
                         return value
+                    # Many supplier PDFs place the label and value on adjacent lines.
+                    for following in lines[index + 1:index + 3]:
+                        candidate = clean(following)
+                        if candidate and not re.match(r"^[A-Za-z][A-Za-z /()&.-]{1,35}\s*[:：]?$", candidate):
+                            return candidate
         return None
 
     def amount_value(patterns: list[str]) -> str | None:
@@ -244,21 +249,21 @@ def extract_fields(text: str) -> dict[str, Any]:
                 if gstin:
                     break
     customer_gstin = line_value([
-        r"(?:customer|buyer|bill\s+to)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)\s*[:：-]?\s*(.+)$",
+        r"(?:customer|buyer|bill\s+to)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)\s*[:：-]?\s*(.*)$",
     ])
     if customer_gstin in {"-", "—", "N/A", "NA"}:
         customer_gstin = None
-    customer_name = line_value([r"(?:customer|buyer)\s+name\s*[:：-]\s*(.+)$"])
-    customer_email = line_value([r"(?:customer|buyer)\s+email\s*[:：-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})"])
+    customer_name = line_value([r"(?:customer|buyer)\s+name\s*[:：-]?\s*(.*)$"])
+    customer_email = line_value([r"(?:customer|buyer)\s+email\s*[:：-]?\s*(.*)$"])
     booking_reference = line_value([
-        r"(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))\s*[:：-]?\s*(.*)$",
     ])
     invoice_number = line_value([
-        r"(?:(?:commercial|tax|sales)\s+)?(?:invoice|bill)\s*(?:no\.?|number|#|ref(?:erence)?)\s*[#:]?\s*([A-Z0-9][A-Z0-9./_-]*)",
-        r"(?:document\s*(?:no\.?|number))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:(?:commercial|tax|sales)\s+)?(?:invoice|bill)\s*(?:no\.?|number|#|ref(?:erence)?)\s*[#:]?\s*(.*)$",
+        r"(?:document\s*(?:no\.?|number))\s*[:：-]?\s*(.*)$",
     ])
     invoice_date = line_value([
-        r"(?:invoice\s*date|bill\s*date|document\s*date|date)\s*[:：-]?\s*(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[- ]+[A-Za-z]{3,9}[- ,]+\d{4})\b",
+        r"(?:invoice\s*date|bill\s*date|document\s*date|date)\s*[:：-]?\s*(.*)$",
     ])
     if not invoice_date:
         for index, line in enumerate(lines[:-1]):
@@ -272,7 +277,7 @@ def extract_fields(text: str) -> dict[str, Any]:
                     invoice_date = previous_date.group(1)
                     break
     po_number = line_value([
-        r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:：-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+        r"(?:PO\s*(?:no\.?|number|#)|purchase\s*order\s*(?:no\.?|number|#))\s*[:：-]?\s*(.*)$",
     ])
     subtotal = amount_value([
         r"(?:sub\s*total|subtotal|taxable\s*(?:value|amount)|net\s*amount|total\s+before\s+tax|amount\s+before\s+tax)\s*[:：-]?\s*(.+)$",
@@ -379,28 +384,33 @@ def extract_fields(text: str) -> dict[str, Any]:
 def protect_identifier_semantics(ai_fields: dict[str, Any], source_text: str, rule_fields: dict[str, Any]) -> dict[str, Any]:
     """Prevent AI from assigning booking/order/customer identifiers to invoice/PO/supplier fields."""
     result = dict(ai_fields)
-    explicit_po = re.search(
-        r"(?im)^\s*(?:PO\s*(?:no\.?|number|#)?|purchase\s*order\s*(?:no\.?|number|#)?)\s*[:：-]\s*([A-Z0-9][A-Z0-9./_-]*)",
-        source_text,
-    )
-    booking = re.search(
-        r"(?im)^\s*(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))\s*[:：-]\s*([A-Z0-9][A-Z0-9./_-]*)",
-        source_text,
-    )
-    customer_gstin_match = re.search(
-        r"(?im)^\s*(?:customer|buyer)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)\s*[:：-]\s*([A-Z0-9]{8,20})",
-        source_text,
-    )
+    source_lines = [line.strip() for line in source_text.splitlines() if line.strip()]
+    def labelled_value(label_pattern: str) -> str | None:
+        for index, line in enumerate(source_lines):
+            match = re.match(label_pattern + r"\s*[:：-]?\s*(.*)$", line, re.I)
+            if match:
+                value = clean(match.group(1))
+                if value:
+                    return value
+                if index + 1 < len(source_lines):
+                    return clean(source_lines[index + 1])
+        return None
+    explicit_po_value = labelled_value(r"(?:PO\s*(?:no\.?|number|#)?|purchase\s*order\s*(?:no\.?|number|#)?)")
+    booking_value = labelled_value(r"(?:booking\s*(?:id|reference|no\.?|number)|order\s*(?:id|reference|no\.?|number))")
+    customer_gstin_value = labelled_value(r"(?:customer|buyer)\s*(?:GSTIN|VAT\s*(?:No\.?|Number)?|Tax\s*ID)")
+    explicit_po = explicit_po_value
+    booking = booking_value
+    customer_gstin_match = customer_gstin_value
     if explicit_po:
-        result["po_number"] = explicit_po.group(1)
+        result["po_number"] = explicit_po
     else:
         result["po_number"] = rule_fields.get("po_number")
     if booking:
-        result["booking_reference"] = booking.group(1)
+        result["booking_reference"] = booking
     else:
         result["booking_reference"] = rule_fields.get("booking_reference")
     if customer_gstin_match:
-        result["customer_gstin"] = customer_gstin_match.group(1)
+        result["customer_gstin"] = customer_gstin_match
     else:
         result["customer_gstin"] = rule_fields.get("customer_gstin")
     # Keep the seller's tax registration from a seller-associated text label where available.
@@ -768,7 +778,7 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                 item["tax_amount"] = str(sum(parsed_tax).quantize(Decimal("0.01"))) if parsed_tax else None
             ai_details = ai_result.get("document_details") or []
             ai_notes = ai_result.get("extraction_notes") or []
-            document_content["line_items"] = ai_line_items
+            if ai_line_items:\n                for line_item in ai_line_items:\n                    if not line_item.get("source_page"):\n                        line_item["source_page"] = selected_page\n                document_content["line_items"] = ai_line_items
             document_content["ai_document_type"] = ai_result.get("document_type")
             document_content["payment_reference"] = ai_result.get("payment_reference")
             document_content["payment_amount"] = ai_result.get("payment_amount")
