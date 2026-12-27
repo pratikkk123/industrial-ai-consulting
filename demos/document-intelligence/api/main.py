@@ -254,6 +254,64 @@ def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
         raise HTTPException(status_code=422, detail=f"Unable to read this PDF: {exc}") from exc
 
 
+def build_self_test_pdf() -> bytes:
+    """Create a harmless in-memory invoice PDF for the public demo health check."""
+    sample_text = """SAMPLE INDUSTRIES PRIVATE LIMITED
+GSTIN: 27ABCDE1234F1Z5
+TAX INVOICE
+Invoice No: TEST-2026-001
+Invoice Date: 27-12-2026
+PO Number: PO-7788
+Subtotal: 10000.00
+CGST @ 9%: 900.00
+SGST @ 9%: 900.00
+Grand Total: 11800.00
+Currency: INR"""
+    document = fitz.open()
+    page = document.new_page()
+    for index, line in enumerate(sample_text.splitlines()):
+        page.insert_text((50, 55 + index * 22), line, fontsize=11)
+    content = document.tobytes()
+    document.close()
+    return content
+
+
+def run_self_test() -> dict[str, Any]:
+    """Exercise PDF text extraction, field parsing and validation without user files."""
+    content = build_self_test_pdf()
+    extracted_text, ocr_used, ocr_pages = read_pdf_text(content)
+    fields = extract_fields(extracted_text)
+    validation = validate(fields)
+    expected = {
+        "supplier_name": "SAMPLE INDUSTRIES PRIVATE LIMITED",
+        "supplier_gstin": "27ABCDE1234F1Z5",
+        "invoice_number": "TEST-2026-001",
+        "invoice_date": "27-12-2026",
+        "po_number": "PO-7788",
+        "subtotal": "10000.00",
+        "tax_amount": "1800.00",
+        "total_amount": "11800.00",
+        "currency": "INR",
+    }
+    checks = {key: fields.get(key) == value for key, value in expected.items()}
+    passed = all(checks.values()) and validation["is_valid"] and not ocr_used
+    return {
+        "status": "passed" if passed else "failed",
+        "test_document": "synthetic invoice generated in memory; no uploaded file used",
+        "checks": checks,
+        "fields": fields,
+        "validation": validation,
+        "ocr_used": ocr_used,
+        "ocr_pages": ocr_pages,
+    }
+
+
+@app.get("/api/self-test")
+def api_self_test() -> dict[str, Any]:
+    """Public demo diagnostic; processes only a generated synthetic invoice."""
+    return run_self_test()
+
+
 def extract_with_llm(text: str) -> dict[str, Any]:
     """Use OpenAI Structured Outputs only as a fallback for missing required fields."""
     api_key = os.getenv("OPENAI_API_KEY")
