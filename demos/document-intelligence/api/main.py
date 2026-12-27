@@ -106,6 +106,38 @@ def money_value(value: str | None) -> str | None:
         return value.strip()
 
 
+def split_pages(text: str) -> list[str]:
+    """Split the extracted PDF text into page-local blocks."""
+    chunks = re.split(r"--- PAGE \\d+ ---", text)
+    return [chunk.strip() for chunk in chunks if chunk.strip()]
+
+
+def select_primary_invoice(text: str) -> tuple[str, int, list[dict[str, Any]]]:
+    """Rank pages and select the most likely main goods invoice."""
+    pages = split_pages(text) or [text]
+    scores = []
+    rules = [
+        (r"tax invoice", 2, "tax invoice"),
+        (r"invoice\\s*(?:number|no\\.?|#)", 2, "invoice identifier"),
+        (r"grand\\s*total", 2, "grand total"),
+        (r"total\\s+items?\\s*:", 4, "item count"),
+        (r"hsn/sac|product\\s+title|handsets", 3, "product details"),
+        (r"taxable\\s+value", 1, "taxable value"),
+        (r"bill of supply", -3, "bill of supply"),
+        (r"transported by gta|goods carriage", -2, "transport document"),
+        (r"handling fee|credit card fee|protect promise fee", -2, "service fee"),
+    ]
+    for number, page in enumerate(pages, start=1):
+        score, reasons = 0, []
+        for pattern, points, reason in rules:
+            if re.search(pattern, page, re.I):
+                score += points
+                reasons.append(reason)
+        scores.append({"page": number, "score": score, "reasons": reasons})
+    chosen = max(scores, key=lambda item: (item["score"], item["page"]))
+    return pages[chosen["page"] - 1], chosen["page"], scores
+
+
 def extract_fields(text: str) -> dict[str, Any]:
     """Extract common invoice labels without allowing regexes to span unrelated lines."""
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
@@ -430,8 +462,12 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             detail="No readable text was found, even after OCR. Check scan quality, orientation and language.",
         )
 
-    fields = extract_fields(text)
+    selected_text, selected_page, page_scores = select_primary_invoice(text)
+    fields = extract_fields(selected_text)
     document_content = extract_document_content(content, text)
+    document_content["primary_invoice_page"] = selected_page
+    document_content["page_classification"] = page_scores
+    document_content["primary_invoice_text"] = selected_text
     llm_used = False
     llm_status = "not_needed"
     llm_model = None
@@ -481,6 +517,8 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
         "llm_error": llm_error,
         "fields": fields,
         "field_status": field_status,
+        "selected_invoice_page": selected_page,
+        "page_classification": page_scores,
         "validation": validation,
         "extracted_text": text,
         "text_characters": len(text),
