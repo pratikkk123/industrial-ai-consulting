@@ -1,0 +1,27 @@
+name: Document Intelligence API tests
+
+on:
+  push:
+    paths:
+      - "demos/document-intelligence/api/**"
+      - ".github/workflows/document-intelligence-tests.yml"
+  pull_request:
+    paths:
+      - "demos/document-intelligence/api/**"
+      - ".github/workflows/document-intelligence-tests.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demos/document-intelligence/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v
