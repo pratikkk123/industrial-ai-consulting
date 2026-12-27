@@ -15,7 +15,7 @@ import fitz
 import pytesseract
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
+from PIL import Image, ImageOps
 
 app = FastAPI(
     title="Document Intelligence API",
@@ -35,7 +35,7 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 OCR_DPI_SCALE = 2.0
 MAX_LLM_TEXT_CHARS = 20000
 LLM_TIMEOUT_SECONDS = 60
-ALLOWED_CONTENT_TYPES = {"application/pdf", "application/octet-stream"}
+ALLOWED_CONTENT_TYPES = {"application/pdf", "application/octet-stream", "image/jpeg", "image/png", "image/webp"}
 
 FIELD_KEYS = [
     "supplier_name", "supplier_gstin", "invoice_number", "invoice_date",
@@ -442,6 +442,38 @@ def validate(fields: dict[str, Any]) -> dict[str, Any]:
     return {"is_valid": not missing and not warnings, "missing_fields": missing, "warnings": warnings}
 
 
+def read_image_text(content: bytes) -> tuple[str, bytes]:
+    """Normalize an uploaded photo and OCR it once; return page text and PNG bytes for vision."""
+    try:
+        image = Image.open(BytesIO(content))
+        image.load()
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        if image.width > 2400 or image.height > 2400:
+            image.thumbnail((2400, 2400))
+        output = BytesIO()
+        image.save(output, format="PNG", optimize=True)
+        png_bytes = output.getvalue()
+        text = pytesseract.image_to_string(image, lang="eng", config="--psm 6", timeout=30).strip()
+        return f"--- PAGE 1 ---\\n{text}", png_bytes
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail="Photo OCR timed out. Try a clearer or smaller image.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=415, detail=f"Unable to read this image: {exc}") from exc
+
+
+def extract_image_document_content(extracted_text: str) -> dict[str, Any]:
+    page_text = split_pages(extracted_text)[0] if split_pages(extracted_text) else extracted_text
+    lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+    return {
+        "pages": [{"page_number": 1, "document_type": classify_supporting_page(page_text),
+                   "is_primary_invoice_candidate": True, "text": page_text, "lines": lines}],
+        "key_value_pairs": extract_key_value_pairs(lines, 1), "tables": [],
+        "primary_invoice_page": 1,
+        "page_classification": [{"page": 1, **classify_page(page_text)}],
+        "primary_invoice_text": page_text, "line_items": [],
+    }
+
+
 def read_pdf_text(content: bytes) -> tuple[str, bool, list[int]]:
     try:
         document = fitz.open(stream=content, filetype="pdf")
@@ -622,7 +654,7 @@ def api_self_test() -> dict[str, Any]:
     return run_self_test()
 
 
-def extract_with_llm(text: str, page_image: bytes | None = None, selected_page: int | None = None) -> dict[str, Any]:
+def extract_with_llm(text: str, page_image: bytes | None = None, selected_page: int | None = None, image_mime: str = "image/png") -> dict[str, Any]:
     """Primary multimodal extraction using invoice text plus the rendered invoice page."""
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
@@ -653,7 +685,7 @@ def extract_with_llm(text: str, page_image: bytes | None = None, selected_page: 
         encoded = base64.b64encode(page_image).decode("ascii")
         user_content.append({
             "type": "input_image",
-            "image_url": "data:image/png;base64," + encoded,
+            "image_url": f"data:{image_mime};base64," + encoded,
             "detail": "high",
         })
     payload = {
@@ -711,55 +743,64 @@ def render_invoice_page(content: bytes, page_number: int) -> bytes:
 @app.post("/api/extract")
 async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = (file.filename or "").lower()
-    if not filename.endswith(".pdf") or (file.content_type and file.content_type not in ALLOWED_CONTENT_TYPES):
-        raise HTTPException(status_code=415, detail="Upload a PDF invoice.")
+    content_type = (file.content_type or "").lower()
+    is_pdf = filename.endswith(".pdf") or content_type == "application/pdf"
+    image_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+    image_ext = next((ext for ext in image_types if filename.endswith(ext)), None)
+    is_image = bool(image_ext) or content_type in {"image/jpeg", "image/png", "image/webp"}
+    if not is_pdf and not is_image:
+        raise HTTPException(status_code=415, detail="Upload a PDF or an image (JPG, JPEG, PNG, WEBP).")
     content = await file.read(MAX_FILE_BYTES + 1)
     if len(content) > MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds the 10 MB limit.")
-    if not content.startswith(b"%PDF"):
-        raise HTTPException(status_code=415, detail="The uploaded file does not appear to be a valid PDF.")
 
-    text, ocr_used, ocr_pages = read_pdf_text(content)
-    if len(text) < 20:
-        raise HTTPException(
-            status_code=422,
-            detail="No readable text was found, even after OCR. Check scan quality, orientation and language.",
-        )
+    page_image = None
+    image_mime = "image/png"
+    if is_pdf:
+        if not content.startswith(b"%PDF"):
+            raise HTTPException(status_code=415, detail="The uploaded file does not appear to be a valid PDF.")
+        text, ocr_used, ocr_pages = read_pdf_text(content)
+        if len(text) < 20:
+            raise HTTPException(status_code=422, detail="No readable text was found, even after OCR. Check scan quality, orientation and language.")
+        selected_text, selected_page, page_scores = select_primary_invoice(text)
+        fields = extract_fields(selected_text)
+        document_content = extract_document_content(content, text)
+        document_content["primary_invoice_page"] = selected_page
+        document_content["page_classification"] = page_scores
+        document_content["primary_invoice_text"] = selected_text
+        page_image = render_invoice_page(content, selected_page)
+    else:
+        if not (content.startswith(b"\xff\xd8\xff") or content.startswith(b"\x89PNG\r\n\x1a\n") or content.startswith(b"RIFF") and content[8:12] == b"WEBP"):
+            raise HTTPException(status_code=415, detail="The uploaded file is not a valid JPG, PNG or WEBP image.")
+        text, page_image = read_image_text(content)
+        if len(text.strip()) < 5:
+            raise HTTPException(status_code=422, detail="No readable text was found in this photo. Try a sharper, well-lit image.")
+        selected_text = split_pages(text)[0]
+        selected_page = 1
+        page_scores = [{"page": 1, **classify_page(selected_text)}]
+        fields = extract_fields(selected_text)
+        document_content = extract_image_document_content(text)
+        ocr_used, ocr_pages = True, [1]
 
-    selected_text, selected_page, page_scores = select_primary_invoice(text)
-    fields = extract_fields(selected_text)
-    document_content = extract_document_content(content, text)
-    document_content["primary_invoice_page"] = selected_page
-    document_content["page_classification"] = page_scores
-    document_content["primary_invoice_text"] = selected_text
     if fields.get("product_description") or fields.get("quantity") or fields.get("hsn_sac"):
         document_content["line_items"] = [{
-            "description": fields.get("product_description"),
-            "hsn_sac": fields.get("hsn_sac"),
-            "quantity": fields.get("quantity"),
-            "gross_amount": fields.get("gross_amount"),
-            "discount_amount": fields.get("discount_amount"),
-            "taxable_value": fields.get("subtotal"),
-            "tax_amount": fields.get("tax_amount"),
-            "line_total": fields.get("total_amount"),
+            "description": fields.get("product_description"), "hsn_sac": fields.get("hsn_sac"),
+            "quantity": fields.get("quantity"), "gross_amount": fields.get("gross_amount"),
+            "discount_amount": fields.get("discount_amount"), "taxable_value": fields.get("subtotal"),
+            "tax_amount": fields.get("tax_amount"), "line_total": fields.get("total_amount"),
             "source_page": selected_page,
         }]
     ai_used = False
     ai_status = "not_configured"
     ai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     ai_error = None
-    ai_notes: list[str] = []
     ai_line_items: list[dict[str, Any]] = []
     ai_extracted_keys: set[str] = set()
-    ai_details: list[dict[str, Any]] = []
 
-    # AI is the primary semantic extractor. Rules remain a fallback and cross-check.
     if os.getenv("OPENAI_API_KEY"):
         try:
-            page_image = render_invoice_page(content, selected_page)
-            ai_result = extract_with_llm(text, page_image, selected_page)
-            ai_used = True
-            ai_status = "success"
+            ai_result = extract_with_llm(text, page_image, selected_page, image_mime)
+            ai_used, ai_status = True, "success"
             ai_result = protect_identifier_semantics(ai_result, selected_text, fields)
             for key in FIELD_KEYS:
                 value = ai_result.get(key)
@@ -773,20 +814,35 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
                 item["taxable_value"] = item.get("taxable_amount")
                 tax_parts = [item.get("cgst_amount"), item.get("sgst_amount"), item.get("igst_amount"), item.get("cess_amount")]
                 parsed_tax = []
-                for tax_part in tax_parts:
+                for part in tax_parts:
                     try:
-                        if tax_part is not None:
-                            parsed_tax.append(Decimal(str(tax_part).replace(",", "")))
+                        if part is not None:
+                            parsed_tax.append(Decimal(str(part).replace(",", "")))
                     except InvalidOperation:
                         pass
                 item["tax_amount"] = str(sum(parsed_tax).quantize(Decimal("0.01"))) if parsed_tax else None
-            ai_details = ai_result.get("document_details") or []
-            ai_notes = ai_result.get("extraction_notes") or []
+                try:
+                    source_page = int(item.get("source_page") or selected_page)
+                except (TypeError, ValueError):
+                    source_page = selected_page
+                item["source_page"] = source_page if 1 <= source_page <= len(split_pages(text)) else selected_page
             if ai_line_items:
-                for line_item in ai_line_items:
-                    if not line_item.get("source_page"):
-                        line_item["source_page"] = selected_page
                 document_content["line_items"] = ai_line_items
+                descriptions = [clean(str(item.get("description"))) for item in ai_line_items if item.get("description")]
+                if descriptions:
+                    fields["product_description"] = " | ".join(descriptions)
+                    ai_extracted_keys.add("product_description")
+                for target, source in (("hsn_sac", "hsn_sac"), ("quantity", "quantity")):
+                    vals = [clean(str(item.get(source))) for item in ai_line_items if item.get(source) is not None]
+                    if vals and not fields.get(target):
+                        fields[target] = ", ".join(vals)
+                        ai_extracted_keys.add(target)
+                if len(ai_line_items) == 1:
+                    for target, source in (("gross_amount", "gross_amount"), ("discount_amount", "discount_amount"), ("total_amount", "line_total")):
+                        if ai_line_items[0].get(source) is not None and not fields.get(target):
+                            fields[target] = money_value(str(ai_line_items[0][source]))
+                            ai_extracted_keys.add(target)
+            ai_details = ai_result.get("document_details") or []
             document_content["ai_document_type"] = ai_result.get("document_type")
             document_content["payment_reference"] = ai_result.get("payment_reference")
             document_content["payment_amount"] = ai_result.get("payment_amount")
@@ -794,110 +850,40 @@ async def extract_invoice(file: UploadFile = File(...)) -> dict[str, Any]:
             document_content["customer_gstin"] = fields.get("customer_gstin")
             document_content["customer_email"] = fields.get("customer_email")
             document_content["booking_reference"] = fields.get("booking_reference")
-            document_content["extraction_notes"] = ai_notes
-            existing = {
-                (str(x.get("page")), normalize_label(str(x.get("label", ""))), str(x.get("value", "")).strip())
-                for x in document_content.get("key_value_pairs", [])
-            }
+            document_content["extraction_notes"] = ai_result.get("extraction_notes") or []
+            seen = {(str(x.get("page")), normalize_label(str(x.get("label", ""))), str(x.get("value", "")).strip())
+                    for x in document_content.get("key_value_pairs", [])}
             for item in ai_details:
-                signature = (str(item.get("page")), normalize_label(str(item.get("label", ""))), str(item.get("value", "")).strip())
-                if signature not in existing:
+                sig = (str(item.get("page")), normalize_label(str(item.get("label", ""))), str(item.get("value", "")).strip())
+                if sig not in seen:
                     document_content.setdefault("key_value_pairs", []).append(item)
-                    existing.add(signature)
+                    seen.add(sig)
             if ai_line_items:
-                for item in ai_line_items:
-                    try:
-                        source_page = int(item.get("source_page") or selected_page)
-                    except (TypeError, ValueError):
-                        source_page = selected_page
-                    item["source_page"] = source_page if 1 <= source_page <= len(split_pages(text)) else selected_page
-                descriptions = [clean(str(item.get("description"))) for item in ai_line_items if item.get("description")]
-                if descriptions:
-                    fields["product_description"] = " | ".join(descriptions)
-                    ai_extracted_keys.add("product_description")
-                for target, source in (("hsn_sac", "hsn_sac"), ("quantity", "quantity")):
-                    values = [clean(str(item.get(source))) for item in ai_line_items if item.get(source) is not None]
-                    if values and not fields.get(target):
-                        fields[target] = ", ".join(values)
-                        ai_extracted_keys.add(target)
-                def sum_line_amount(key: str) -> str | None:
-                    values = []
-                    for item in ai_line_items:
-                        try:
-                            if item.get(key) not in (None, ""):
-                                values.append(Decimal(str(item[key]).replace(",", "")))
-                        except InvalidOperation:
-                            continue
-                    return str(sum(values, Decimal("0.00")).quantize(Decimal("0.01"))) if values else None
-                if len(ai_line_items) == 1:
-                    for target, source in (("gross_amount", "gross_amount"), ("discount_amount", "discount_amount")):
-                        if ai_line_items[0].get(source) is not None:
-                            fields[target] = money_value(str(ai_line_items[0][source]))
-                            ai_extracted_keys.add(target)
-                for target, source in (("subtotal", "taxable_amount"),):
-                    aggregate = sum_line_amount(source)
-                    if aggregate is not None and not fields.get(target):
-                        fields[target] = aggregate
-                        ai_extracted_keys.add(target)
-                tax_keys = ("cgst_amount", "sgst_amount", "igst_amount", "cess_amount")
-                tax_values = []
-                for item in ai_line_items:
-                    for key in tax_keys:
-                        try:
-                            if item.get(key) not in (None, ""):
-                                tax_values.append(Decimal(str(item[key]).replace(",", "")))
-                        except InvalidOperation:
-                            continue
-                if tax_values and not fields.get("tax_amount"):
-                    fields["tax_amount"] = str(sum(tax_values, Decimal("0.00")).quantize(Decimal("0.01")))
-                    ai_extracted_keys.add("tax_amount")
-                if len(ai_line_items) == 1 and not fields.get("total_amount") and ai_line_items[0].get("line_total") is not None:
-                    fields["total_amount"] = money_value(str(ai_line_items[0]["line_total"]))
-                    ai_extracted_keys.add("total_amount")
+                document_content["line_items"] = ai_line_items
         except (RuntimeError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
-            ai_status = "error"
-            ai_error = str(exc)
+            ai_status, ai_error = "error", str(exc)
     else:
-        ai_status = "not_configured"
-        ai_error = "Set OPENAI_API_KEY in the Render service environment to enable primary AI extraction."
+        ai_error = "Set OPENAI_API_KEY in the Render service environment to enable AI extraction."
+
     validation = validate(fields)
     if ai_used:
         validation["warnings"].append("AI-extracted values require human review against the source document.")
         validation["is_valid"] = False
-
-    field_status = {
-        key: ("AI extracted" if key in ai_extracted_keys and fields[key] else ("Rule/OCR extracted" if fields[key] else "Not found"))
-        for key in FIELD_KEYS
-    }
+    field_status = {key: ("AI extracted" if key in ai_extracted_keys and fields[key] else
+                          ("Rule/OCR extracted" if fields[key] else "Not found")) for key in FIELD_KEYS}
     return {
-        "filename": Path(file.filename or "invoice.pdf").name,
-        "extraction_mode": (
-            "Multimodal AI + OCR + Python validation" if ai_used and ocr_used else
-            "Multimodal AI + PDF text + Python validation" if ai_used else
-            "Rules/OCR fallback (AI not configured or unavailable)" if ocr_used else
-            "Rules/PDF text fallback (AI not configured or unavailable)"
-        ),
-        "ocr_used": ocr_used,
-        "ocr_pages": ocr_pages,
-        "ai_used": ai_used,
-        "ai_status": ai_status,
-        "ai_model": ai_model if ai_used else None,
-        "ai_error": ai_error,
-        "llm_used": ai_used,
-        "llm_status": ai_status,
-        "llm_model": ai_model if ai_used else None,
-        "llm_error": ai_error,
-        "ai_line_items_count": len(ai_line_items),
-        "ai_fields_extracted": sorted(ai_extracted_keys),
-        "fields": fields,
-        "field_status": field_status,
-        "selected_invoice_page": selected_page,
-        "page_classification": page_scores,
-        "validation": validation,
-        "extracted_text": text,
-        "document_content": document_content,
-        "text_characters": len(text),
-        "page_count": text.count("--- PAGE "),
-        "content_note": "Complete readable text from the uploaded PDF. Scanned pages are OCR-based; verify against the original document.",
+        "filename": Path(file.filename or "document").name,
+        "document_type": document_content.get("ai_document_type") or classify_supporting_page(selected_text),
+        "extraction_mode": "Multimodal AI + OCR + Python validation" if ai_used and ocr_used else
+                           "Multimodal AI + PDF text + Python validation" if ai_used else
+                           "Rules/OCR fallback (AI unavailable)" if ocr_used else "Rules/PDF text fallback (AI unavailable)",
+        "ocr_used": ocr_used, "ocr_pages": ocr_pages, "ai_used": ai_used, "ai_status": ai_status,
+        "ai_model": ai_model if ai_used else None, "ai_error": ai_error, "llm_used": ai_used,
+        "llm_status": ai_status, "llm_model": ai_model if ai_used else None, "llm_error": ai_error,
+        "ai_line_items_count": len(ai_line_items), "ai_fields_extracted": sorted(ai_extracted_keys),
+        "fields": fields, "field_status": field_status, "selected_invoice_page": selected_page,
+        "page_classification": page_scores, "validation": validation, "extracted_text": text,
+        "document_content": document_content, "text_characters": len(text),
+        "page_count": text.count("--- PAGE "), "content_note": "OCR and AI extraction; verify against the source document.",
         "review_required": True,
     }
