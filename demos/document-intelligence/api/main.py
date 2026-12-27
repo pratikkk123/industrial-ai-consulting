@@ -251,7 +251,7 @@ def extract_fields(text: str) -> dict[str, Any]:
                 if not total_amount:
                     total_amount = money_value(monetary_values[4])
         item_match = re.search(
-            r"HSN/SAC:\s*\d+\s*\n(.+?)\n(?:Warranty:|\d+\s*\\[IMEI)",
+            r"HSN/SAC:\s*\d+\s*\n(.+?)\nWarranty:",
             normalized,
             re.I | re.S,
         )
