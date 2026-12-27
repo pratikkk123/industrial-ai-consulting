@@ -16,7 +16,7 @@
 <div class="layout">
 <section class="card"><h2>1. Upload a supplier invoice</h2><div class="sub">PDF documents up to 10 MB. Text-based PDFs work directly; scanned PDFs require Tesseract OCR on the API host.</div>
 <div class="drop" id="drop"><div class="upload-icon">↑</div><strong>Drop your PDF here</strong><span class="muted">or choose a file from your device</span><input id="file" type="file" accept="application/pdf,.pdf"><div class="file-name" id="fileName">No file selected</div></div>
-<div class="field"><label for="apiUrl">PYTHON API BASE URL</label><input id="apiUrl" type="url" value="http://127.0.0.1:8000" placeholder="https://your-api-host.example"></div>
+<div class="field"><label for="apiUrl">PYTHON API BASE URL</label><input id="apiUrl" type="url" value="https://industrial-ai-consulting.onrender.com" placeholder="https://your-api-host.example"></div>
 <div class="row"><button class="primary" id="process" disabled>Extract invoice fields ↗</button><button id="sample">Load sample result</button></div><div class="status" id="status" role="status">Select a PDF to begin. Sample mode works without the API.</div>
 <div class="api-note">For local development, start FastAPI on port 8000. For the hosted website, replace this URL with your deployed API address. The browser will require the API to allow this website through CORS.</div>
 <div class="steps"><div class="step"><b>01</b><span><strong>Extract</strong> — Python reads the PDF text and identifies likely invoice fields.</span></div><div class="step"><b>02</b><span><strong>Validate</strong> — required fields and amount arithmetic are checked.</span></div><div class="step"><b>03</b><span><strong>Review</strong> — correct any uncertain values before exporting.</span></div></div>
